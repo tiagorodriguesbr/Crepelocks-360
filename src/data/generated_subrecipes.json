@@ -1,0 +1,729 @@
+[
+  {
+    "id": "sub_1",
+    "name": "RECHEIO DE FRANGO",
+    "category": "Recheios Salgados",
+    "unit": "g",
+    "rendimento": 1490,
+    "items": [
+      {
+        "ingredientName": "Frango",
+        "unit": "g",
+        "quantity": 2000,
+        "cost": 55.98
+      },
+      {
+        "ingredientName": "Molho Tomate",
+        "unit": "g",
+        "quantity": 180,
+        "cost": 3.94
+      }
+    ],
+    "totalCost": 59.92,
+    "costPerUnit": 0.0402
+  },
+  {
+    "id": "sub_2",
+    "name": "CHOCOLATE AO LEITE",
+    "category": "Doces & Coberturas",
+    "unit": "g",
+    "rendimento": 3100,
+    "items": [
+      {
+        "ingredientName": "Chocolate",
+        "unit": "g",
+        "quantity": 2050,
+        "cost": 25.0
+      },
+      {
+        "ingredientName": "Creme de Leite",
+        "unit": "g",
+        "quantity": 1200,
+        "cost": 9.4
+      },
+      {
+        "ingredientName": "Leite Condensado",
+        "unit": "g",
+        "quantity": 0,
+        "cost": 0.0
+      }
+    ],
+    "totalCost": 34.4,
+    "costPerUnit": 0.0111
+  },
+  {
+    "id": "sub_3",
+    "name": "PALHA ITALIANA",
+    "category": "Sobremesas",
+    "unit": "g",
+    "rendimento": 310,
+    "items": [
+      {
+        "ingredientName": "Chocolate ao Leite",
+        "unit": "g",
+        "quantity": 250,
+        "cost": 2.77
+      },
+      {
+        "ingredientName": "Biscoito",
+        "unit": "g",
+        "quantity": 60,
+        "cost": 1.37
+      }
+    ],
+    "totalCost": 4.14,
+    "costPerUnit": 0.0134
+  },
+  {
+    "id": "sub_4",
+    "name": "BRIGADEIRO LIMÃO",
+    "category": "Doces & Coberturas",
+    "unit": "g",
+    "rendimento": 330,
+    "items": [
+      {
+        "ingredientName": "Brigadeiro Branco",
+        "unit": "g",
+        "quantity": 300,
+        "cost": 7.77
+      },
+      {
+        "ingredientName": "Limão",
+        "unit": "g",
+        "quantity": 30,
+        "cost": 0.14
+      }
+    ],
+    "totalCost": 7.91,
+    "costPerUnit": 0.024
+  },
+  {
+    "id": "sub_5",
+    "name": "MOLHO MOSTARDA",
+    "category": "Molhos",
+    "unit": "g",
+    "rendimento": 500,
+    "items": [
+      {
+        "ingredientName": "Mostarda",
+        "unit": "g",
+        "quantity": 350,
+        "cost": 0.93
+      },
+      {
+        "ingredientName": "Mel",
+        "unit": "g",
+        "quantity": 150,
+        "cost": 6.23
+      }
+    ],
+    "totalCost": 7.16,
+    "costPerUnit": 0.0143
+  },
+  {
+    "id": "sub_6",
+    "name": "CROUTONS",
+    "category": "Acompanhamentos",
+    "unit": "g",
+    "rendimento": 294,
+    "items": [
+      {
+        "ingredientName": "Pão de Forma",
+        "unit": "g",
+        "quantity": 400,
+        "cost": 5.19
+      },
+      {
+        "ingredientName": "Azeite",
+        "unit": "ml",
+        "quantity": 10,
+        "cost": 0.91
+      },
+      {
+        "ingredientName": "Orégano",
+        "unit": "g",
+        "quantity": 2,
+        "cost": 0.07
+      }
+    ],
+    "totalCost": 6.17,
+    "costPerUnit": 0.021
+  },
+  {
+    "id": "sub_7",
+    "name": "FRANGO AO CURRY",
+    "category": "Recheios Salgados",
+    "unit": "g",
+    "rendimento": 2370,
+    "items": [
+      {
+        "ingredientName": "Frango Desfiado",
+        "unit": "g",
+        "quantity": 1250,
+        "cost": 50.27
+      },
+      {
+        "ingredientName": "Cebola",
+        "unit": "g",
+        "quantity": 40,
+        "cost": 0.19
+      },
+      {
+        "ingredientName": "Azeite",
+        "unit": "ml",
+        "quantity": 10,
+        "cost": 0.91
+      },
+      {
+        "ingredientName": "Caldo Knorr",
+        "unit": "g",
+        "quantity": 20,
+        "cost": 0.2
+      },
+      {
+        "ingredientName": "Curry",
+        "unit": "g",
+        "quantity": 20,
+        "cost": 0.94
+      },
+      {
+        "ingredientName": "Creme de Leite",
+        "unit": "g",
+        "quantity": 1030,
+        "cost": 8.07
+      }
+    ],
+    "totalCost": 60.58,
+    "costPerUnit": 0.0256
+  },
+  {
+    "id": "sub_8",
+    "name": "CREME DE QUEIJOS",
+    "category": "Queijos & Cremes",
+    "unit": "g",
+    "rendimento": 550,
+    "items": [
+      {
+        "ingredientName": "Muçarela",
+        "unit": "g",
+        "quantity": 100,
+        "cost": 3.59
+      },
+      {
+        "ingredientName": "Provolone",
+        "unit": "g",
+        "quantity": 100,
+        "cost": 4.58
+      },
+      {
+        "ingredientName": "Catupiry",
+        "unit": "g",
+        "quantity": 250,
+        "cost": 7.86
+      },
+      {
+        "ingredientName": "Minas",
+        "unit": "g",
+        "quantity": 100,
+        "cost": 3.21
+      }
+    ],
+    "totalCost": 19.24,
+    "costPerUnit": 0.035
+  },
+  {
+    "id": "sub_9",
+    "name": "MARGARINA COM SALSA",
+    "category": "Temperos & Gorduras",
+    "unit": "g",
+    "rendimento": 520,
+    "items": [
+      {
+        "ingredientName": "Margarina",
+        "unit": "g",
+        "quantity": 500,
+        "cost": 4.85
+      },
+      {
+        "ingredientName": "Salsa",
+        "unit": "g",
+        "quantity": 20,
+        "cost": 0.12
+      }
+    ],
+    "totalCost": 4.97,
+    "costPerUnit": 0.0096
+  },
+  {
+    "id": "sub_10",
+    "name": "MASSA LIQUIDA MEGA",
+    "category": "Massas & Bases",
+    "unit": "g",
+    "rendimento": 4300,
+    "items": [
+      {
+        "ingredientName": "Mistura ovo e leite em pó",
+        "unit": "g",
+        "quantity": 300,
+        "cost": 16.5
+      },
+      {
+        "ingredientName": "Farinha de Trigo",
+        "unit": "g",
+        "quantity": 1500,
+        "cost": 5.24
+      },
+      {
+        "ingredientName": "Açucar",
+        "unit": "g",
+        "quantity": 30,
+        "cost": 0.11
+      },
+      {
+        "ingredientName": "Sal",
+        "unit": "g",
+        "quantity": 30,
+        "cost": 0.05
+      },
+      {
+        "ingredientName": "Agua",
+        "unit": "ml",
+        "quantity": 2250,
+        "cost": 0.08
+      }
+    ],
+    "totalCost": 21.98,
+    "costPerUnit": 0.0051
+  },
+  {
+    "id": "sub_11",
+    "name": "GOMA TAPIOCA",
+    "category": "Massas & Bases",
+    "unit": "g",
+    "rendimento": 500,
+    "items": [
+      {
+        "ingredientName": "Tapioca",
+        "unit": "g",
+        "quantity": 500,
+        "cost": 4.99
+      }
+    ],
+    "totalCost": 4.99,
+    "costPerUnit": 0.01
+  },
+  {
+    "id": "sub_12",
+    "name": "MATE DA CASA",
+    "category": "Bebidas",
+    "unit": "ml",
+    "rendimento": 1000,
+    "items": [
+      {
+        "ingredientName": "Mate em Pó",
+        "unit": "g",
+        "quantity": 10,
+        "cost": 2.07
+      },
+      {
+        "ingredientName": "Açúcar",
+        "unit": "g",
+        "quantity": 70,
+        "cost": 0.25
+      },
+      {
+        "ingredientName": "Água",
+        "unit": "ml",
+        "quantity": 1000,
+        "cost": 0.04
+      }
+    ],
+    "totalCost": 2.36,
+    "costPerUnit": 0.0024
+  },
+  {
+    "id": "sub_13",
+    "name": "OVO MEXIDO",
+    "category": "Recheios Salgados",
+    "unit": "g",
+    "rendimento": 560,
+    "items": [
+      {
+        "ingredientName": "Ovos",
+        "unit": "g",
+        "quantity": 700,
+        "cost": 5.0
+      },
+      {
+        "ingredientName": "Margarina",
+        "unit": "g",
+        "quantity": 40,
+        "cost": 0.39
+      },
+      {
+        "ingredientName": "Sal",
+        "unit": "g",
+        "quantity": 2,
+        "cost": 0.0
+      }
+    ],
+    "totalCost": 5.39,
+    "costPerUnit": 0.0096
+  },
+  {
+    "id": "sub_14",
+    "name": "CHILLI MEXICANO",
+    "category": "Recheios Salgados",
+    "unit": "g",
+    "rendimento": 560,
+    "items": [
+      {
+        "ingredientName": "Carne Moída",
+        "unit": "g",
+        "quantity": 700,
+        "cost": 37.73
+      },
+      {
+        "ingredientName": "Pimenta e Cominho",
+        "unit": "g",
+        "quantity": 42,
+        "cost": 0.06
+      }
+    ],
+    "totalCost": 37.79,
+    "costPerUnit": 0.0675
+  },
+  {
+    "id": "sub_15",
+    "name": "CEBOLA CARAMELIZADA",
+    "category": "Acompanhamentos",
+    "unit": "g",
+    "rendimento": 93,
+    "items": [
+      {
+        "ingredientName": "Margarina",
+        "unit": "g",
+        "quantity": 20,
+        "cost": 0.19
+      },
+      {
+        "ingredientName": "Açúcar",
+        "unit": "g",
+        "quantity": 20,
+        "cost": 0.07
+      },
+      {
+        "ingredientName": "Cebola",
+        "unit": "g",
+        "quantity": 140,
+        "cost": 0.63
+      }
+    ],
+    "totalCost": 0.89,
+    "costPerUnit": 0.0096
+  },
+  {
+    "id": "sub_16",
+    "name": "MIX DE CASTANHAS",
+    "category": "Complementos",
+    "unit": "g",
+    "rendimento": 300,
+    "items": [
+      {
+        "ingredientName": "Crocante",
+        "unit": "g",
+        "quantity": 100,
+        "cost": 3.998
+      },
+      {
+        "ingredientName": "Passas",
+        "unit": "g",
+        "quantity": 100,
+        "cost": 2.75
+      },
+      {
+        "ingredientName": "Castanha",
+        "unit": "g",
+        "quantity": 100,
+        "cost": 3.59
+      }
+    ],
+    "totalCost": 10.34,
+    "costPerUnit": 0.0345
+  },
+  {
+    "id": "sub_17",
+    "name": "PURE DE BATATA",
+    "category": "Acompanhamentos",
+    "unit": "g",
+    "rendimento": 1800,
+    "items": [
+      {
+        "ingredientName": "Fécula de Batata",
+        "unit": "g",
+        "quantity": 400,
+        "cost": 18.38
+      },
+      {
+        "ingredientName": "Leite",
+        "unit": "ml",
+        "quantity": 300,
+        "cost": 1.35
+      },
+      {
+        "ingredientName": "Sal",
+        "unit": "g",
+        "quantity": 1,
+        "cost": 0.003
+      },
+      {
+        "ingredientName": "Margarina",
+        "unit": "g",
+        "quantity": 50,
+        "cost": 0.48
+      },
+      {
+        "ingredientName": "Água",
+        "unit": "ml",
+        "quantity": 1300,
+        "cost": 0.0
+      }
+    ],
+    "totalCost": 20.21,
+    "costPerUnit": 0.0112
+  },
+  {
+    "id": "sub_18",
+    "name": "MOLHO TOMATE ARTESANAL",
+    "category": "Molhos",
+    "unit": "g",
+    "rendimento": 1822,
+    "items": [
+      {
+        "ingredientName": "Tomate",
+        "unit": "g",
+        "quantity": 1300,
+        "cost": 9.1
+      },
+      {
+        "ingredientName": "Alho",
+        "unit": "g",
+        "quantity": 10,
+        "cost": 0.26
+      },
+      {
+        "ingredientName": "Sal",
+        "unit": "g",
+        "quantity": 18,
+        "cost": 0.03
+      },
+      {
+        "ingredientName": "Cebola",
+        "unit": "g",
+        "quantity": 400,
+        "cost": 1.8
+      },
+      {
+        "ingredientName": "Açúcar",
+        "unit": "g",
+        "quantity": 25,
+        "cost": 0.09
+      },
+      {
+        "ingredientName": "Azeite",
+        "unit": "ml",
+        "quantity": 20,
+        "cost": 1.82
+      },
+      {
+        "ingredientName": "Caldo Knorr",
+        "unit": "g",
+        "quantity": 20,
+        "cost": 2.28
+      },
+      {
+        "ingredientName": "Extrato Tomate",
+        "unit": "g",
+        "quantity": 110,
+        "cost": 3.06
+      }
+    ],
+    "totalCost": 18.44,
+    "costPerUnit": 0.0101
+  },
+  {
+    "id": "sub_19",
+    "name": "RECHEIO DE CAMARÃO",
+    "category": "Recheios Salgados",
+    "unit": "g",
+    "rendimento": 160,
+    "items": [
+      {
+        "ingredientName": "Camarão Limpo",
+        "unit": "g",
+        "quantity": 110,
+        "cost": 9.44
+      },
+      {
+        "ingredientName": "Catupiry",
+        "unit": "g",
+        "quantity": 50,
+        "cost": 1.57
+      }
+    ],
+    "totalCost": 11.01,
+    "costPerUnit": 0.0688
+  },
+  {
+    "id": "sub_20",
+    "name": "MOLHO CAESAR",
+    "category": "Molhos",
+    "unit": "g",
+    "rendimento": 445,
+    "items": [
+      {
+        "ingredientName": "Parmesão Ralado",
+        "unit": "g",
+        "quantity": 50,
+        "cost": 2.35
+      },
+      {
+        "ingredientName": "Maionese",
+        "unit": "g",
+        "quantity": 300,
+        "cost": 3.43
+      },
+      {
+        "ingredientName": "Alho",
+        "unit": "g",
+        "quantity": 5,
+        "cost": 0.13
+      },
+      {
+        "ingredientName": "Limão",
+        "unit": "g",
+        "quantity": 90,
+        "cost": 0.9
+      },
+      {
+        "ingredientName": "Pimenta do Reino",
+        "unit": "g",
+        "quantity": 1,
+        "cost": 0.02
+      }
+    ],
+    "totalCost": 6.83,
+    "costPerUnit": 0.0153
+  },
+  {
+    "id": "sub_21",
+    "name": "ARROZ BRANCO",
+    "category": "Acompanhamentos",
+    "unit": "g",
+    "rendimento": 1240,
+    "items": [
+      {
+        "ingredientName": "Arroz",
+        "unit": "g",
+        "quantity": 500,
+        "cost": 2.6
+      },
+      {
+        "ingredientName": "Alho",
+        "unit": "g",
+        "quantity": 100,
+        "cost": 0.45
+      },
+      {
+        "ingredientName": "Azeite",
+        "unit": "ml",
+        "quantity": 30,
+        "cost": 1.59
+      },
+      {
+        "ingredientName": "Sal",
+        "unit": "g",
+        "quantity": 6,
+        "cost": 0.02
+      }
+    ],
+    "totalCost": 4.66,
+    "costPerUnit": 0.0038
+  },
+  {
+    "id": "sub_22",
+    "name": "ARROZ DOIDÃO",
+    "category": "Acompanhamentos",
+    "unit": "g",
+    "rendimento": 900,
+    "items": [
+      {
+        "ingredientName": "Arroz Branco Cozido",
+        "unit": "g",
+        "quantity": 720,
+        "cost": 2.7
+      },
+      {
+        "ingredientName": "Bacon Picado",
+        "unit": "g",
+        "quantity": 60,
+        "cost": 1.44
+      },
+      {
+        "ingredientName": "Cenoura Ralada",
+        "unit": "g",
+        "quantity": 60,
+        "cost": 0.39
+      },
+      {
+        "ingredientName": "Milho Verde",
+        "unit": "g",
+        "quantity": 60,
+        "cost": 1.19
+      }
+    ],
+    "totalCost": 5.72,
+    "costPerUnit": 0.0064
+  },
+  {
+    "id": "sub_23",
+    "name": "FAROFA PANKO CROCANTE",
+    "category": "Acompanhamentos",
+    "unit": "g",
+    "rendimento": 330,
+    "items": [
+      {
+        "ingredientName": "Farinha Panko",
+        "unit": "g",
+        "quantity": 250,
+        "cost": 3.75
+      },
+      {
+        "ingredientName": "Sal",
+        "unit": "g",
+        "quantity": 10,
+        "cost": 0.02
+      },
+      {
+        "ingredientName": "Azeite",
+        "unit": "ml",
+        "quantity": 25,
+        "cost": 2.28
+      },
+      {
+        "ingredientName": "Alho",
+        "unit": "g",
+        "quantity": 30,
+        "cost": 0.78
+      },
+      {
+        "ingredientName": "Cebola",
+        "unit": "g",
+        "quantity": 140,
+        "cost": 0.63
+      }
+    ],
+    "totalCost": 7.46,
+    "costPerUnit": 0.0226
+  }
+]

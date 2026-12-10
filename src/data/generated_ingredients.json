@@ -1,0 +1,682 @@
+[
+  {
+    "id": "ing_sub_1",
+    "name": "RECHEIO DE FRANGO",
+    "category": "Recheios Salgados",
+    "unit": "kg",
+    "costPerKg": 40.2,
+    "cost": 0.0402,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_1"
+  },
+  {
+    "id": "ing_sub_2",
+    "name": "CHOCOLATE AO LEITE",
+    "category": "Doces & Coberturas",
+    "unit": "kg",
+    "costPerKg": 11.1,
+    "cost": 0.0111,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_2"
+  },
+  {
+    "id": "ing_sub_3",
+    "name": "PALHA ITALIANA",
+    "category": "Sobremesas",
+    "unit": "kg",
+    "costPerKg": 13.4,
+    "cost": 0.0134,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_3"
+  },
+  {
+    "id": "ing_sub_4",
+    "name": "BRIGADEIRO LIMÃO",
+    "category": "Doces & Coberturas",
+    "unit": "kg",
+    "costPerKg": 24.0,
+    "cost": 0.024,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_4"
+  },
+  {
+    "id": "ing_sub_5",
+    "name": "MOLHO MOSTARDA",
+    "category": "Molhos",
+    "unit": "kg",
+    "costPerKg": 14.3,
+    "cost": 0.0143,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_5"
+  },
+  {
+    "id": "ing_sub_6",
+    "name": "CROUTONS",
+    "category": "Acompanhamentos",
+    "unit": "kg",
+    "costPerKg": 21.0,
+    "cost": 0.021,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_6"
+  },
+  {
+    "id": "ing_sub_7",
+    "name": "FRANGO AO CURRY",
+    "category": "Recheios Salgados",
+    "unit": "kg",
+    "costPerKg": 25.6,
+    "cost": 0.0256,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_7"
+  },
+  {
+    "id": "ing_sub_8",
+    "name": "CREME DE QUEIJOS",
+    "category": "Queijos & Cremes",
+    "unit": "kg",
+    "costPerKg": 35.0,
+    "cost": 0.035,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_8"
+  },
+  {
+    "id": "ing_sub_9",
+    "name": "MARGARINA COM SALSA",
+    "category": "Temperos & Gorduras",
+    "unit": "kg",
+    "costPerKg": 9.6,
+    "cost": 0.0096,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_9"
+  },
+  {
+    "id": "ing_sub_10",
+    "name": "MASSA LIQUIDA MEGA",
+    "category": "Massas & Bases",
+    "unit": "kg",
+    "costPerKg": 5.1,
+    "cost": 0.0051,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_10"
+  },
+  {
+    "id": "ing_sub_11",
+    "name": "GOMA TAPIOCA",
+    "category": "Massas & Bases",
+    "unit": "kg",
+    "costPerKg": 10.0,
+    "cost": 0.01,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_11"
+  },
+  {
+    "id": "ing_sub_12",
+    "name": "MATE DA CASA",
+    "category": "Bebidas",
+    "unit": "l",
+    "costPerKg": 2.4,
+    "cost": 0.0024,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_12"
+  },
+  {
+    "id": "ing_sub_13",
+    "name": "OVO MEXIDO",
+    "category": "Recheios Salgados",
+    "unit": "kg",
+    "costPerKg": 9.6,
+    "cost": 0.0096,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_13"
+  },
+  {
+    "id": "ing_sub_14",
+    "name": "CHILLI MEXICANO",
+    "category": "Recheios Salgados",
+    "unit": "kg",
+    "costPerKg": 67.5,
+    "cost": 0.0675,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_14"
+  },
+  {
+    "id": "ing_sub_15",
+    "name": "CEBOLA CARAMELIZADA",
+    "category": "Acompanhamentos",
+    "unit": "kg",
+    "costPerKg": 9.6,
+    "cost": 0.0096,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_15"
+  },
+  {
+    "id": "ing_sub_16",
+    "name": "MIX DE CASTANHAS",
+    "category": "Complementos",
+    "unit": "kg",
+    "costPerKg": 34.5,
+    "cost": 0.0345,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_16"
+  },
+  {
+    "id": "ing_sub_17",
+    "name": "PURE DE BATATA",
+    "category": "Acompanhamentos",
+    "unit": "kg",
+    "costPerKg": 11.2,
+    "cost": 0.0112,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_17"
+  },
+  {
+    "id": "ing_sub_18",
+    "name": "MOLHO TOMATE ARTESANAL",
+    "category": "Molhos",
+    "unit": "kg",
+    "costPerKg": 10.1,
+    "cost": 0.0101,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_18"
+  },
+  {
+    "id": "ing_sub_19",
+    "name": "RECHEIO DE CAMARÃO",
+    "category": "Recheios Salgados",
+    "unit": "kg",
+    "costPerKg": 68.8,
+    "cost": 0.0688,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_19"
+  },
+  {
+    "id": "ing_sub_20",
+    "name": "MOLHO CAESAR",
+    "category": "Molhos",
+    "unit": "kg",
+    "costPerKg": 15.3,
+    "cost": 0.0153,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_20"
+  },
+  {
+    "id": "ing_sub_21",
+    "name": "ARROZ BRANCO",
+    "category": "Acompanhamentos",
+    "unit": "kg",
+    "costPerKg": 3.8,
+    "cost": 0.0038,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_21"
+  },
+  {
+    "id": "ing_sub_22",
+    "name": "ARROZ DOIDÃO",
+    "category": "Acompanhamentos",
+    "unit": "kg",
+    "costPerKg": 6.4,
+    "cost": 0.0064,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_22"
+  },
+  {
+    "id": "ing_sub_23",
+    "name": "FAROFA PANKO CROCANTE",
+    "category": "Acompanhamentos",
+    "unit": "kg",
+    "costPerKg": 22.6,
+    "cost": 0.0226,
+    "isSubRecipe": true,
+    "subRecipeId": "sub_23"
+  },
+  {
+    "id": "ing_raw_1",
+    "name": "Frango Inteiro / Peito",
+    "category": "Carnes & Proteínas",
+    "unit": "kg",
+    "costPerKg": 27.99,
+    "cost": 0.028,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_2",
+    "name": "Carne Moída de Primeira",
+    "category": "Carnes & Proteínas",
+    "unit": "kg",
+    "costPerKg": 53.9,
+    "cost": 0.0539,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_3",
+    "name": "Carne Seca Desfiada",
+    "category": "Carnes & Proteínas",
+    "unit": "kg",
+    "costPerKg": 78.0,
+    "cost": 0.078,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_4",
+    "name": "Camarão Limpo",
+    "category": "Carnes & Proteínas",
+    "unit": "kg",
+    "costPerKg": 85.8,
+    "cost": 0.0858,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_5",
+    "name": "Presunto Cozido",
+    "category": "Frios & Queijos",
+    "unit": "kg",
+    "costPerKg": 19.9,
+    "cost": 0.0199,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_6",
+    "name": "Peito de Peru Defumado",
+    "category": "Frios & Queijos",
+    "unit": "kg",
+    "costPerKg": 41.5,
+    "cost": 0.0415,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_7",
+    "name": "Muçarela Especial",
+    "category": "Frios & Queijos",
+    "unit": "kg",
+    "costPerKg": 35.9,
+    "cost": 0.0359,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_8",
+    "name": "Queijo Minas Frescal",
+    "category": "Frios & Queijos",
+    "unit": "kg",
+    "costPerKg": 28.9,
+    "cost": 0.0289,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_9",
+    "name": "Queijo Provolone Defumado",
+    "category": "Frios & Queijos",
+    "unit": "kg",
+    "costPerKg": 45.8,
+    "cost": 0.0458,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_10",
+    "name": "Queijo Gorgonzola Nobre",
+    "category": "Frios & Queijos",
+    "unit": "kg",
+    "costPerKg": 73.3,
+    "cost": 0.0733,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_11",
+    "name": "Queijo Parmesão Ralado",
+    "category": "Frios & Queijos",
+    "unit": "kg",
+    "costPerKg": 46.9,
+    "cost": 0.0469,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_12",
+    "name": "Catupiry Original",
+    "category": "Frios & Queijos",
+    "unit": "kg",
+    "costPerKg": 31.5,
+    "cost": 0.0315,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_13",
+    "name": "Cheddar Cremoso",
+    "category": "Frios & Queijos",
+    "unit": "kg",
+    "costPerKg": 35.0,
+    "cost": 0.035,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_14",
+    "name": "Bacon Especial",
+    "category": "Carnes & Proteínas",
+    "unit": "kg",
+    "costPerKg": 60.42,
+    "cost": 0.0604,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_15",
+    "name": "Calabresa Especial",
+    "category": "Carnes & Proteínas",
+    "unit": "kg",
+    "costPerKg": 29.97,
+    "cost": 0.03,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_16",
+    "name": "Ovos Médios",
+    "category": "Hortifruti & Ovos",
+    "unit": "un",
+    "costPerKg": 0.6,
+    "cost": 0.6,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_17",
+    "name": "Tomate Fresco",
+    "category": "Hortifruti & Ovos",
+    "unit": "kg",
+    "costPerKg": 7.0,
+    "cost": 0.007,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_18",
+    "name": "Cebola",
+    "category": "Hortifruti & Ovos",
+    "unit": "kg",
+    "costPerKg": 4.5,
+    "cost": 0.0045,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_19",
+    "name": "Alho Descascado",
+    "category": "Hortifruti & Ovos",
+    "unit": "kg",
+    "costPerKg": 26.0,
+    "cost": 0.026,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_20",
+    "name": "Alho Poró",
+    "category": "Hortifruti & Ovos",
+    "unit": "kg",
+    "costPerKg": 17.5,
+    "cost": 0.0175,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_21",
+    "name": "Palmito em Conserva",
+    "category": "Conservas",
+    "unit": "kg",
+    "costPerKg": 36.0,
+    "cost": 0.036,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_22",
+    "name": "Milho Verde Conserva",
+    "category": "Conservas",
+    "unit": "kg",
+    "costPerKg": 19.8,
+    "cost": 0.0198,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_23",
+    "name": "Azeitona Fatiada",
+    "category": "Conservas",
+    "unit": "kg",
+    "costPerKg": 25.0,
+    "cost": 0.025,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_24",
+    "name": "Chocolate em Barra",
+    "category": "Doces & Coberturas",
+    "unit": "kg",
+    "costPerKg": 12.2,
+    "cost": 0.0122,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_25",
+    "name": "Nutella Original",
+    "category": "Doces & Coberturas",
+    "unit": "kg",
+    "costPerKg": 49.9,
+    "cost": 0.0499,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_26",
+    "name": "Doce de Leite Viçosa",
+    "category": "Doces & Coberturas",
+    "unit": "kg",
+    "costPerKg": 24.5,
+    "cost": 0.0245,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_27",
+    "name": "Creme de Leite",
+    "category": "Laticínios",
+    "unit": "kg",
+    "costPerKg": 7.83,
+    "cost": 0.0078,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_28",
+    "name": "Leite Condensado",
+    "category": "Laticínios",
+    "unit": "kg",
+    "costPerKg": 12.5,
+    "cost": 0.0125,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_29",
+    "name": "Farinha de Trigo Especial",
+    "category": "Secos & Farinhas",
+    "unit": "kg",
+    "costPerKg": 3.49,
+    "cost": 0.0035,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_30",
+    "name": "Mistura Ovo e Leite em Pó",
+    "category": "Secos & Farinhas",
+    "unit": "kg",
+    "costPerKg": 55.0,
+    "cost": 0.055,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_31",
+    "name": "Goma de Tapioca Pura",
+    "category": "Secos & Farinhas",
+    "unit": "kg",
+    "costPerKg": 9.98,
+    "cost": 0.01,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_32",
+    "name": "Margarina Culinária 80% lipídios",
+    "category": "Gorduras & Óleos",
+    "unit": "kg",
+    "costPerKg": 9.7,
+    "cost": 0.0097,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_33",
+    "name": "Azeite Extra Virgem",
+    "category": "Gorduras & Óleos",
+    "unit": "l",
+    "costPerKg": 35.0,
+    "cost": 0.035,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_34",
+    "name": "Açúcar Refinado",
+    "category": "Secos & Farinhas",
+    "unit": "kg",
+    "costPerKg": 3.6,
+    "cost": 0.0036,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_35",
+    "name": "Sal Refinado",
+    "category": "Secos & Farinhas",
+    "unit": "kg",
+    "costPerKg": 1.8,
+    "cost": 0.0018,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_36",
+    "name": "Banana Prata",
+    "category": "Hortifruti & Ovos",
+    "unit": "kg",
+    "costPerKg": 6.0,
+    "cost": 0.006,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_37",
+    "name": "Morango Fresco",
+    "category": "Hortifruti & Ovos",
+    "unit": "kg",
+    "costPerKg": 22.0,
+    "cost": 0.022,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_38",
+    "name": "Saco Viagem Kraft",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 0.47,
+    "cost": 0.47,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_39",
+    "name": "Guardanapo Papel",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 0.07,
+    "cost": 0.07,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_40",
+    "name": "Caixinha Viagem Crepe",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 1.1,
+    "cost": 1.1,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_41",
+    "name": "Embalagem Meia Salada",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 1.12,
+    "cost": 1.12,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_42",
+    "name": "Embalagem Salada Inteira",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 1.85,
+    "cost": 1.85,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_43",
+    "name": "Lacre Viagem Segurança",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 0.05,
+    "cost": 0.05,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_44",
+    "name": "Pote Manteiga / Molho",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 0.41,
+    "cost": 0.41,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_45",
+    "name": "Garrafinha Suco 500 ml",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 0.87,
+    "cost": 0.87,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_46",
+    "name": "Garrafinha Suco 300 ml",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 1.26,
+    "cost": 1.26,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_47",
+    "name": "Copinho 50ml",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 0.22,
+    "cost": 0.22,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_48",
+    "name": "Garfo/Faca Descartável",
+    "category": "Embalagens Delivery",
+    "unit": "un",
+    "costPerKg": 0.64,
+    "cost": 0.64,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_49",
+    "name": "Lâmina de Bandeja Salão",
+    "category": "Embalagens Salão",
+    "unit": "un",
+    "costPerKg": 0.07,
+    "cost": 0.07,
+    "isSubRecipe": false
+  },
+  {
+    "id": "ing_raw_50",
+    "name": "Saco de Talher Salão",
+    "category": "Embalagens Salão",
+    "unit": "un",
+    "costPerKg": 0.08,
+    "cost": 0.08,
+    "isSubRecipe": false
+  }
+]

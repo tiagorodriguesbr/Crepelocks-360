@@ -1,0 +1,483 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'tiago.rodrigues2933@gmail.com';
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isBootstrappedAdmin() || (
+        isVerified() && userDocExists() && currentUserDoc().active == true
+      );
+    }
+
+    function isFullAdmin() {
+      return isBootstrappedAdmin() || (
+        isActiveUser() && (
+          currentUserDoc().role in ['socio', 'diretor'] ||
+          currentUserDoc().fullAccessEnabled == true
+        )
+      );
+    }
+
+    function canViewModule(mod) {
+      return isFullAdmin() || (
+        isActiveUser() &&
+        currentUserDoc().modulePermissions[mod] in ['view', 'edit', 'admin']
+      );
+    }
+
+    function canEditModule(mod) {
+      return isFullAdmin() || (
+        isActiveUser() &&
+        currentUserDoc().modulePermissions[mod] in ['edit', 'admin']
+      );
+    }
+
+    function canAdminModule(mod) {
+      return isFullAdmin() || (
+        isActiveUser() &&
+        currentUserDoc().modulePermissions[mod] == 'admin'
+      );
+    }
+
+    function canAccessStore(storeId) {
+      return isFullAdmin() || (
+        isActiveUser() && (
+          currentUserDoc().allStores == true ||
+          storeId in currentUserDoc().allowedStoreIds
+        )
+      );
+    }
+
+    function matchesValidInvite(data) {
+      return ('inviteId' in data) &&
+        isValidId(data.inviteId) &&
+        exists(/databases/$(database)/documents/user_invites/$(data.inviteId)) &&
+        get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.email == request.auth.token.email &&
+        data.role == get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.role &&
+        data.active == get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.active &&
+        data.fullAccessEnabled == get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.fullAccessEnabled &&
+        data.allStores == get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.allStores &&
+        data.allowedStoreIds == get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.allowedStoreIds &&
+        data.modulePermissions == get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.modulePermissions;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'name', 'role', 'active', 'fullAccessEnabled',
+          'allStores', 'allowedStoreIds', 'modulePermissions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'name', 'role', 'active', 'fullAccessEnabled',
+          'allStores', 'allowedStoreIds', 'modulePermissions', 'inviteId',
+          'photoURL', 'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.role in ['socio', 'diretor', 'franqueado', 'gerente', 'operador'] &&
+        data.active is bool &&
+        data.fullAccessEnabled is bool &&
+        data.allStores is bool &&
+        data.allowedStoreIds is list && data.allowedStoreIds.size() <= 100 &&
+        data.modulePermissions is map &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidUserInvite(data) {
+      return data.keys().hasAll([
+          'id', 'email', 'name', 'role', 'active', 'fullAccessEnabled',
+          'allStores', 'allowedStoreIds', 'modulePermissions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'email', 'name', 'role', 'active', 'fullAccessEnabled',
+          'allStores', 'allowedStoreIds', 'modulePermissions',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.role in ['socio', 'diretor', 'franqueado', 'gerente', 'operador'] &&
+        data.active is bool &&
+        data.fullAccessEnabled is bool &&
+        data.allStores is bool &&
+        data.allowedStoreIds is list && data.allowedStoreIds.size() <= 100 &&
+        data.modulePermissions is map &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidStore(data) {
+      return data.keys().hasAll(['id', 'name', 'tag', 'type', 'active', 'cmvTargetPct']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'tag', 'city', 'type', 'active', 'cmvTargetPct',
+          'closedYear', 'sortOrder', 'revenueIncluded', 'description', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.tag is string && data.tag.size() >= 1 && data.tag.size() <= 12 &&
+        data.type in ['matriz', 'filial', 'franquia'] &&
+        data.active is bool &&
+        data.cmvTargetPct is number &&
+        (!('revenueIncluded' in data) || data.revenueIncluded is bool) &&
+        (!('city' in data) || (data.city is string && data.city.size() <= 100)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 240));
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['id', 'storeId', 'supplierName', 'entryDate', 'dueDate', 'amount', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'storeId', 'invoiceCode', 'supplierName', 'category',
+          'entryDate', 'dueDate', 'amount', 'paidAmount', 'barcode',
+          'status', 'paidAt', 'notes', 'createdAt', 'updatedAt', 'createdBy'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.storeId) &&
+        data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 140 &&
+        data.entryDate is string && data.entryDate.size() <= 20 &&
+        data.dueDate is string && data.dueDate.size() <= 20 &&
+        data.amount is number &&
+        data.status in ['a_pagar', 'pago', 'vencido'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500));
+    }
+
+    function isValidMonthlySales(data) {
+      return data.keys().hasAll(['id', 'storeId', 'month', 'storeSales', 'ifoodSales']) &&
+        data.keys().hasOnly([
+          'id', 'storeId', 'month', 'storeSales', 'ifoodSales',
+          'storeOrders', 'ifoodOrders', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.storeId) &&
+        data.month is string && data.month.matches('^\\d{4}-\\d{2}$') &&
+        data.storeSales is number &&
+        data.ifoodSales is number;
+    }
+
+    function isValidIngredient(data) {
+      return data.keys().hasAll(['id', 'name', 'category', 'unit', 'costPerKg', 'cost']) &&
+        data.keys().hasOnly([
+          'id', 'sku', 'name', 'category', 'unit', 'costPerKg', 'cost',
+          'packageWeight', 'packageCost', 'lossFactor', 'alertThresholdPct',
+          'currentStock', 'minStock', 'supplier', 'prices',
+          'storeCostManual', 'storeCostOverrides', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.category is string && data.category.size() <= 80 &&
+        data.unit is string && data.unit.size() <= 24 &&
+        data.costPerKg is number &&
+        data.cost is number &&
+        (!('storeCostManual' in data) || data.storeCostManual == null || data.storeCostManual is number) &&
+        (!('storeCostOverrides' in data) || data.storeCostOverrides is map);
+    }
+
+    function isValidSubRecipe(data) {
+      return data.keys().hasAll(['id', 'name', 'category', 'unit', 'rendimento', 'totalCost', 'costPerUnit', 'items']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'category', 'unit', 'pesoBruto', 'perdaGrama',
+          'perdaPercentual', 'rendimento', 'totalCost', 'costPerUnit',
+          'items', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.rendimento is number &&
+        data.totalCost is number &&
+        data.costPerUnit is number &&
+        data.items is list && data.items.size() <= 100;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['id', 'name', 'classification', 'category', 'items', 'packagingItems', 'storePrice', 'ifoodPrice']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'classification', 'category', 'items', 'packagingItems',
+          'storePrice', 'ifoodPrice', 'expressPrice', 'targetMarkup',
+          'storeMarkupKey', 'deliveryMarkupKey',
+          'storeMarkupConfirmed', 'deliveryMarkupConfirmed',
+          'promoDiscountPct', 'comboDiscountType', 'comboDiscountValue',
+          'skipDefaultPackaging', 'notes', 'storeOverrides', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.items is list && data.items.size() <= 100 &&
+        data.packagingItems is list && data.packagingItems.size() <= 30 &&
+        data.storePrice is number &&
+        data.ifoodPrice is number &&
+        (!('storeMarkupConfirmed' in data) || data.storeMarkupConfirmed is bool) &&
+        (!('deliveryMarkupConfirmed' in data) || data.deliveryMarkupConfirmed is bool) &&
+        (!('comboDiscountType' in data) || data.comboDiscountType in ['pct', 'brl']);
+    }
+
+    function isValidCmvSettings(data) {
+      return data.keys().hasAll(['id', 'roundingRule', 'kitViagemCost', 'embalagemLojaCost', 'cards']) &&
+        data.keys().hasOnly(['id', 'roundingRule', 'kitViagemCost', 'embalagemLojaCost', 'cards', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.roundingRule in ['half', 'ceil', 'exact'] &&
+        data.kitViagemCost is number &&
+        data.embalagemLojaCost is number &&
+        data.cards is map;
+    }
+
+    function isValidCmvCategory(data) {
+      return data.keys().hasAll(['id', 'name', 'type']) &&
+        data.keys().hasOnly(['id', 'name', 'type', 'alertThresholdPct', 'sortOrder', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.type in ['product', 'ingredient', 'inventory'];
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['id', 'storeId', 'title', 'category', 'status', 'priority']) &&
+        data.keys().hasOnly([
+          'id', 'storeId', 'title', 'category', 'status', 'priority',
+          'dueDate', 'assignee', 'notes', 'completedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.storeId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.status in ['pendente', 'em_andamento', 'concluida'] &&
+        data.priority in ['baixa', 'media', 'alta', 'urgente'];
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['id', 'storeId', 'description', 'dueDate', 'amount', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'storeId', 'description', 'supplier', 'category',
+          'payer', 'paymentMethod', 'receiptRef',
+          'dueDate', 'amount', 'status', 'paidAt', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.storeId) &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 160 &&
+        data.amount is number &&
+        data.status in ['a_vencer', 'pago', 'atrasado'];
+    }
+
+    function isValidInventoryPeriod(data) {
+      return data.keys().hasAll(['id', 'storeId', 'month', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'storeId', 'month', 'baseDate', 'currentDate',
+          'baseValidated', 'currentValidated', 'baseValidatedAt', 'currentValidatedAt',
+          'status', 'submittedAt', 'reviewedAt', 'reviewedBy', 'rejectionReason', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.storeId) &&
+        data.month is string && data.month.matches('^\\d{4}-\\d{2}$') &&
+        data.status in ['rascunho', 'aguardando_validacao', 'aprovado', 'recusado'];
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll(['id', 'storeId', 'name', 'category', 'unit', 'systemStock', 'countedStock', 'unitCost', 'month', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'storeId', 'periodId', 'name', 'category', 'unit', 'systemStock',
+          'countedStock', 'unitCost', 'minStock', 'month', 'status', 'notes', 'sortOrder', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.storeId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.month is string && data.month.matches('^\\d{4}-\\d{2}$') &&
+        data.status in ['aberto', 'enviado', 'validado'];
+    }
+
+    function isValidStockValuation(data) {
+      return data.keys().hasAll(['id', 'storeId', 'name', 'category', 'unit', 'unitCost', 'stockQty']) &&
+        data.keys().hasOnly([
+          'id', 'storeId', 'referenceDate', 'sheetTitle', 'name', 'category', 'unit',
+          'unitCost', 'stockQty', 'sortOrder', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.storeId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.unit in ['kg', 'gr', 'un'] &&
+        data.unitCost is number &&
+        data.stockQty is number &&
+        (!('sheetTitle' in data) || (data.sheetTitle is string && data.sheetTitle.size() <= 140));
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'timestamp', 'actorEmail', 'module', 'action', 'entityType', 'entityName']) &&
+        data.keys().hasOnly([
+          'id', 'timestamp', 'actorEmail', 'actorName', 'module',
+          'action', 'entityType', 'entityName', 'details', 'storeId'
+        ]) &&
+        isValidId(data.id) &&
+        data.actorEmail is string && data.actorEmail.size() <= 200 &&
+        data.module in ['executive', 'invoices', 'store_ops', 'cmv', 'governance'] &&
+        data.action is string && data.action.size() <= 80 &&
+        data.entityType is string && data.entityType.size() <= 80 &&
+        data.entityName is string && data.entityName.size() <= 160;
+    }
+
+    match /users/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isFullAdmin());
+      allow list: if isFullAdmin();
+      allow create: if isVerified() && isValidId(uid) && isValidUserProfile(incoming()) && (
+        isFullAdmin() || (
+          request.auth.uid == uid &&
+          incoming().uid == request.auth.uid &&
+          incoming().email == request.auth.token.email &&
+          (
+            isBootstrappedAdmin() ||
+            matchesValidInvite(incoming()) ||
+            (incoming().role == 'franqueado' && incoming().active == false && incoming().fullAccessEnabled == false)
+          )
+        )
+      );
+      allow update: if isVerified() && isValidId(uid) && isValidUserProfile(incoming()) && (
+        isFullAdmin() || (
+          request.auth.uid == uid &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().active == existing().active &&
+          incoming().fullAccessEnabled == existing().fullAccessEnabled &&
+          incoming().allStores == existing().allStores &&
+          incoming().allowedStoreIds == existing().allowedStoreIds &&
+          incoming().modulePermissions == existing().modulePermissions
+        )
+      );
+      allow delete: if isFullAdmin() && isValidId(uid);
+    }
+
+    match /user_invites/{inviteId} {
+      allow get: if isVerified() && isValidId(inviteId) && (
+        isFullAdmin() ||
+        (resource != null && resource.data.email == request.auth.token.email)
+      );
+      allow list: if isFullAdmin();
+      allow create, update: if isFullAdmin() && isValidId(inviteId) && isValidUserInvite(incoming());
+      allow delete: if isFullAdmin() && isValidId(inviteId);
+    }
+
+    match /stores/{storeId} {
+      allow get: if isActiveUser() && isValidId(storeId) && canAccessStore(storeId);
+      allow list: if isActiveUser() && (isFullAdmin() || currentUserDoc().allStores == true || resource.data.id in currentUserDoc().allowedStoreIds);
+      allow create, update: if isFullAdmin() && isValidId(storeId) && isValidStore(incoming());
+      allow delete: if isFullAdmin() && isValidId(storeId);
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && canViewModule('invoices') && canAccessStore(existing().storeId);
+      allow list: if canViewModule('invoices') && (isFullAdmin() || currentUserDoc().allStores == true || resource.data.storeId in currentUserDoc().allowedStoreIds);
+      allow create, update: if isValidId(invoiceId) && isValidInvoice(incoming()) && canEditModule('invoices') && canAccessStore(incoming().storeId);
+      allow delete: if isValidId(invoiceId) && canAdminModule('invoices') && canAccessStore(existing().storeId);
+    }
+
+    match /monthly_sales/{salesId} {
+      allow get: if isValidId(salesId) && (canViewModule('executive') || canViewModule('invoices')) && canAccessStore(existing().storeId);
+      allow list: if (canViewModule('executive') || canViewModule('invoices')) && (isFullAdmin() || currentUserDoc().allStores == true || resource.data.storeId in currentUserDoc().allowedStoreIds);
+      allow create, update: if isValidId(salesId) && isValidMonthlySales(incoming()) && (canEditModule('executive') || canEditModule('invoices')) && canAccessStore(incoming().storeId);
+      allow delete: if isFullAdmin() && isValidId(salesId);
+    }
+
+    match /ingredients/{ingredientId} {
+      allow get: if isValidId(ingredientId) && (canViewModule('cmv') || canViewModule('executive'));
+      allow list: if canViewModule('cmv') || canViewModule('executive');
+      allow create, update: if isValidId(ingredientId) && isValidIngredient(incoming()) && (canEditModule('cmv') || canEditModule('executive'));
+      allow delete: if isValidId(ingredientId) && canAdminModule('cmv');
+    }
+
+    match /subrecipes/{subrecipeId} {
+      allow get: if isValidId(subrecipeId) && (canViewModule('cmv') || canViewModule('executive'));
+      allow list: if canViewModule('cmv') || canViewModule('executive');
+      allow create, update: if isValidId(subrecipeId) && isValidSubRecipe(incoming()) && canEditModule('cmv');
+      allow delete: if isValidId(subrecipeId) && canAdminModule('cmv');
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (canViewModule('cmv') || canViewModule('executive'));
+      allow list: if canViewModule('cmv') || canViewModule('executive');
+      allow create, update: if isValidId(productId) && isValidProduct(incoming()) && (canEditModule('cmv') || canEditModule('executive'));
+      allow delete: if isValidId(productId) && canAdminModule('cmv');
+    }
+
+    match /cmv_settings/{settingId} {
+      allow get: if isValidId(settingId) && (canViewModule('cmv') || canViewModule('executive'));
+      allow list: if canViewModule('cmv') || canViewModule('executive');
+      allow create, update: if isValidId(settingId) && isValidCmvSettings(incoming()) && canEditModule('cmv');
+      allow delete: if isFullAdmin() && isValidId(settingId);
+    }
+
+    match /cmv_categories/{catId} {
+      allow get: if isValidId(catId) && (canViewModule('cmv') || canViewModule('store_ops') || canViewModule('executive'));
+      allow list: if canViewModule('cmv') || canViewModule('store_ops') || canViewModule('executive');
+      allow create, update: if isValidId(catId) && isValidCmvCategory(incoming()) && (canEditModule('cmv') || canEditModule('store_ops'));
+      allow delete: if isValidId(catId) && (canAdminModule('cmv') || canAdminModule('store_ops'));
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && canViewModule('store_ops') && canAccessStore(existing().storeId);
+      allow list: if canViewModule('store_ops') && (isFullAdmin() || currentUserDoc().allStores == true || resource.data.storeId in currentUserDoc().allowedStoreIds);
+      allow create, update: if isValidId(taskId) && isValidTask(incoming()) && canEditModule('store_ops') && canAccessStore(incoming().storeId);
+      allow delete: if isValidId(taskId) && canAdminModule('store_ops') && canAccessStore(existing().storeId);
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && canViewModule('store_ops') && canAccessStore(existing().storeId);
+      allow list: if canViewModule('store_ops') && (isFullAdmin() || currentUserDoc().allStores == true || resource.data.storeId in currentUserDoc().allowedStoreIds);
+      allow create, update: if isValidId(paymentId) && isValidPayment(incoming()) && canEditModule('store_ops') && canAccessStore(incoming().storeId);
+      allow delete: if isValidId(paymentId) && canAdminModule('store_ops') && canAccessStore(existing().storeId);
+    }
+
+    match /inventory_periods/{periodId} {
+      allow get: if isValidId(periodId) && canViewModule('store_ops') && canAccessStore(existing().storeId);
+      allow list: if canViewModule('store_ops') && (isFullAdmin() || currentUserDoc().allStores == true || resource.data.storeId in currentUserDoc().allowedStoreIds);
+      allow create, update: if isValidId(periodId) && isValidInventoryPeriod(incoming()) && canEditModule('store_ops') && canAccessStore(incoming().storeId);
+      allow delete: if isValidId(periodId) && canAdminModule('store_ops') && canAccessStore(existing().storeId);
+    }
+
+    match /inventory_items/{itemId} {
+      allow get: if isValidId(itemId) && canViewModule('store_ops') && canAccessStore(existing().storeId);
+      allow list: if canViewModule('store_ops') && (isFullAdmin() || currentUserDoc().allStores == true || resource.data.storeId in currentUserDoc().allowedStoreIds);
+      allow create, update: if isValidId(itemId) && isValidInventoryItem(incoming()) && canEditModule('store_ops') && canAccessStore(incoming().storeId);
+      allow delete: if isValidId(itemId) && canAdminModule('store_ops') && canAccessStore(existing().storeId);
+    }
+
+    match /stock_valuations/{valId} {
+      allow get: if isValidId(valId) && canViewModule('store_ops') && canAccessStore(existing().storeId);
+      allow list: if canViewModule('store_ops') && (isFullAdmin() || currentUserDoc().allStores == true || resource.data.storeId in currentUserDoc().allowedStoreIds);
+      allow create, update: if isValidId(valId) && isValidStockValuation(incoming()) && canEditModule('store_ops') && canAccessStore(incoming().storeId);
+      allow delete: if isValidId(valId) && canAdminModule('store_ops') && canAccessStore(existing().storeId);
+    }
+
+    match /audit_logs/{logId} {
+      allow get, list: if isFullAdmin() || canViewModule('governance');
+      allow create: if isActiveUser() && isValidId(logId) && isValidAuditLog(incoming()) && incoming().actorEmail == request.auth.token.email;
+      allow update, delete: if false;
+    }
+  }
+}

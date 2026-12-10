@@ -1,0 +1,6 @@
+{
+  "name": "Crepelocks 360",
+  "description": "Plataforma unificada da rede Crepelocks: gestão executiva, notas fiscais com leitor de código de barras, operação de loja, fichas técnicas, CMV e precificação.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
