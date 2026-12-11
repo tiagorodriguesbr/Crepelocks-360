@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -14,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   Shield,
+  Terminal,
   Trash2,
   Upload,
   Users,
@@ -154,10 +156,115 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
+  const [copiedExtractorScript, setCopiedExtractorScript] = useState(false);
+  const [copiedExtractorCmd, setCopiedExtractorCmd] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
 
   const currentHostname =
     typeof window !== 'undefined' ? window.location.hostname : '';
+
+  const firebaseExtractorScript = `import fs from 'node:fs';
+import path from 'node:path';
+import { cert, deleteApp, initializeApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
+
+const PROJECT_DATABASES = {
+  'coastal-plate-llxdt': [
+    { id: 'ai-studio-c851068d-dbef-4965-9e92-21696494135f', file: 'backup-crepelocks-cmv.json', label: 'Crepelocks-CMV (Precificacao)' },
+    { id: 'ai-studio-planilhafiscalmu-a91dd523-daec-4563-911d-9babe6910def', file: 'backup-notas-web-aistudio.json', label: 'NOTAS-WEB AI Studio' },
+    { id: 'ai-studio-d29d64c8-fc58-4f0c-8982-ee3099432361', file: 'backup-aistudio-anterior.json', label: 'Ambiente Anterior AI Studio' },
+    { id: '(default)', file: 'backup-coastal-default.json', label: 'coastal-plate-llxdt (default)' },
+  ],
+  'executivo-crepelocks': [
+    { id: '(default)', file: 'backup-gestao-crepelocks.json', label: 'Gestao Crepelocks (Rede Executiva)' },
+  ],
+  'stockcrepelocks': [
+    { id: '(default)', file: 'backup-notas-web-stockcrepelocks.json', label: 'NOTAS-WEB Producao (stockcrepelocks)' },
+  ],
+  'tarefas-crepelocks': [
+    { id: 'ai-studio-d66f2262-5512-45ba-9cb9-7318c7d814bc5', file: 'backup-gestao-urca.json', label: 'Gestao Urca (Operacao)' },
+    { id: '(default)', file: 'backup-tarefas-default.json', label: 'tarefas-crepelocks (default)' },
+  ],
+};
+
+function sanitizeValue(val) {
+  if (val === null || val === undefined) return val;
+  if (typeof val?.toDate === 'function') return val.toDate().toISOString();
+  if (Array.isArray(val)) return val.map(sanitizeValue);
+  if (typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) out[k] = sanitizeValue(v);
+    return out;
+  }
+  return val;
+}
+
+const argFile = process.argv[2];
+const keyFiles = argFile
+  ? [argFile]
+  : fs
+      .readdirSync('.')
+      .filter((f) => f.endsWith('.json') && !f.startsWith('backup-') && f !== 'package.json' && f !== 'package-lock.json')
+      .filter((f) => {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+          return parsed?.type === 'service_account' && parsed?.project_id;
+        } catch {
+          return false;
+        }
+      });
+
+if (keyFiles.length === 0) {
+  console.error('Nenhuma chave privada (.json) do Firebase encontrada nesta pasta.');
+  process.exit(1);
+}
+
+for (const keyPath of keyFiles) {
+  const serviceAccount = JSON.parse(fs.readFileSync(path.resolve(keyPath), 'utf8'));
+  const projectId = serviceAccount.project_id;
+  console.log('\\n=== Lendo projeto:', projectId, '(' + keyPath + ') ===');
+  const app = initializeApp({ credential: cert(serviceAccount) }, 'exp_' + projectId + '_' + Date.now());
+  const dbs = PROJECT_DATABASES[projectId] || [{ id: '(default)', file: \`backup-\${projectId}.json\`, label: projectId }];
+
+  for (const dbSpec of dbs) {
+    try {
+      const db = dbSpec.id === '(default)' ? getFirestore(app) : getFirestore(app, dbSpec.id);
+      const cols = await db.listCollections();
+      if (cols.length === 0) continue;
+
+      const collections = {};
+      let totalDocs = 0;
+      for (const col of cols) {
+        const snap = await col.get();
+        if (!snap.empty) {
+          collections[col.id] = snap.docs.map((d) => ({ id: d.id, ...sanitizeValue(d.data()) }));
+          totalDocs += snap.size;
+        }
+      }
+      if (totalDocs === 0) continue;
+
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        projectId,
+        databaseId: dbSpec.id,
+        label: dbSpec.label,
+        collections,
+      };
+      fs.writeFileSync(dbSpec.file, JSON.stringify(payload, null, 2), 'utf8');
+      console.log('OK ->', dbSpec.file, '| Registros:', totalDocs, '| Colecoes:', Object.keys(collections).join(', '));
+    } catch (err) {
+      const msg = err?.message || String(err);
+      if (!msg.includes('NOT_FOUND') && !msg.includes('does not exist')) {
+        console.warn('Aviso em', dbSpec.id, ':', msg);
+      }
+    }
+  }
+  await deleteApp(app);
+}
+console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importador do Crepelocks 360.');
+`;
+
+  const firebaseExtractorCmd = 'npm init -y && npm install firebase-admin && node extrair-firebase.mjs';
 
   const handleCopyRules = async () => {
     try {
@@ -177,6 +284,26 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
       await navigator.clipboard.writeText(currentHostname);
       setCopiedDomain(true);
       setTimeout(() => setCopiedDomain(false), 3000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCopyExtractorScript = async () => {
+    try {
+      await navigator.clipboard.writeText(firebaseExtractorScript);
+      setCopiedExtractorScript(true);
+      setTimeout(() => setCopiedExtractorScript(false), 3000);
+    } catch {
+      setImportErrorMsg('Não foi possível copiar o script automaticamente.');
+    }
+  };
+
+  const handleCopyExtractorCmd = async () => {
+    try {
+      await navigator.clipboard.writeText(firebaseExtractorCmd);
+      setCopiedExtractorCmd(true);
+      setTimeout(() => setCopiedExtractorCmd(false), 3000);
     } catch {
       // ignore clipboard errors
     }
@@ -1339,6 +1466,131 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
                 ))}
               </div>
             )}
+          </div>
+
+          <div className="rounded-xl border border-[#E2E7E2] bg-white p-6 dark:border-[#223125] dark:bg-[#121C14]">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold text-[#193920] dark:text-emerald-400">
+                  Passo a passo guiado · Firebase Console + VS Code
+                </p>
+                <h3 className="mt-1 font-display text-base font-bold">
+                  4. Extrair JSON Completo dos Projetos Firebase Antigos
+                </h3>
+                <p className="mt-1 max-w-2xl text-xs text-slate-500">
+                  Baixe a chave privada de leitura em cada projeto antigo abaixo, salve em uma pasta no seu computador com o arquivo <span className="font-mono">extrair-firebase.mjs</span> e rode o comando no terminal do VS Code. O script lê todos os bancos automaticamente (inclusive bancos AI Studio) e gera os arquivos <span className="font-mono">backup-*.json</span> para você arrastar no bloco 1 acima.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyExtractorScript}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#122B18] whitespace-nowrap shrink-0"
+                >
+                  {copiedExtractorScript ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedExtractorScript
+                    ? 'Script Copiado!'
+                    : 'Copiar Script Extrator (extrair-firebase.mjs)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyExtractorCmd}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-200 whitespace-nowrap shrink-0"
+                >
+                  {copiedExtractorCmd ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : (
+                    <Terminal className="h-3.5 w-3.5" />
+                  )}
+                  {copiedExtractorCmd ? 'Comando Copiado!' : 'Copiar Comando Terminal'}
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-3 md:grid-cols-2">
+              {[
+                {
+                  projectId: 'coastal-plate-llxdt',
+                  title: 'Projeto 1 · coastal-plate-llxdt (3 bancos juntos)',
+                  detail: 'Exporta de uma vez: Crepelocks-CMV (Precificação), NOTAS-WEB AI Studio e Ambiente Anterior AI Studio.',
+                },
+                {
+                  projectId: 'executivo-crepelocks',
+                  title: 'Projeto 2 · executivo-crepelocks',
+                  detail: 'Exporta Gestão Crepelocks (Rede Executiva): lojas, faturamento mensal e insumos.',
+                },
+                {
+                  projectId: 'stockcrepelocks',
+                  title: 'Projeto 3 · stockcrepelocks',
+                  detail: 'Exporta NOTAS-WEB Produção (crepelocks-boletos): notas fiscais, boletos e vendas.',
+                },
+                {
+                  projectId: 'tarefas-crepelocks',
+                  title: 'Projeto 4 · tarefas-crepelocks',
+                  detail: 'Exporta Gestão Urca: checklist, pagamentos, inventário mensal e valoração de estoque.',
+                },
+              ].map((proj) => (
+                <div
+                  key={proj.projectId}
+                  className="flex items-start justify-between gap-3 rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] p-3.5 dark:border-[#223125] dark:bg-[#0B120D]"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      {proj.title}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">{proj.detail}</p>
+                  </div>
+                  <a
+                    href={`https://console.firebase.google.com/project/${proj.projectId}/settings/serviceaccounts/adminsdk`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E2E7E2] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#193920] hover:bg-emerald-50 dark:border-[#223125] dark:bg-[#121C14] dark:text-emerald-400 whitespace-nowrap shrink-0"
+                  >
+                    Contas de Serviço
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-4 grid gap-3 text-xs md:grid-cols-4">
+              <div className="rounded-lg border border-[#E2E7E2] p-3 dark:border-[#223125]">
+                <p className="font-semibold text-slate-900 dark:text-white">
+                  Passo 1 · Baixar chave
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Clique em <strong>Contas de Serviço</strong> no projeto antigo e depois em <strong>Gerar nova chave privada</strong>.
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E2E7E2] p-3 dark:border-[#223125]">
+                <p className="font-semibold text-slate-900 dark:text-white">
+                  Passo 2 · Criar script
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Coloque o arquivo da chave numa pasta no VS Code, crie <span className="font-mono">extrair-firebase.mjs</span> e cole o script copiado acima.
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E2E7E2] p-3 dark:border-[#223125]">
+                <p className="font-semibold text-slate-900 dark:text-white">
+                  Passo 3 · Gerar JSONs
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  No terminal do VS Code rode: <span className="font-mono break-all">{firebaseExtractorCmd}</span>
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E2E7E2] p-3 dark:border-[#223125]">
+                <p className="font-semibold text-slate-900 dark:text-white">
+                  Passo 4 · Importar aqui
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Arraste cada <span className="font-mono">backup-*.json</span> criado para a área do <strong>Importador Unificado</strong> no topo desta página.
+                </p>
+              </div>
+            </div>
           </div>
         </div>
       )}

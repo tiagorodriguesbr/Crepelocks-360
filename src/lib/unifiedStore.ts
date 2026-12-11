@@ -366,64 +366,90 @@ export async function upsertBatchRecords<T extends { id: string }>(
 
 export async function seedCrepelocksBaseline(actorEmail: string, actorName: string) {
   const month = new Date().toISOString().slice(0, 7);
-  const existingStores = await getDocs(query(collection(db, 'stores'), limit(1)));
-  if (existingStores.empty) {
+  const isColEmpty = async (colName: string) =>
+    (await getDocs(query(collection(db, colName), limit(1)))).empty;
+
+  if (await isColEmpty('stores')) {
     await commitBatchDocs(
       'stores',
       DEFAULT_STORES_SEED as unknown as Array<{ id: string } & Record<string, unknown>>,
     );
   }
-  await setDoc(
-    doc(db, 'cmv_settings', 'global'),
-    cleanDoc(DEFAULT_CMV_SETTINGS as unknown as Record<string, unknown>),
-    { merge: true },
-  );
+  if (await isColEmpty('cmv_settings')) {
+    await setDoc(
+      doc(db, 'cmv_settings', 'global'),
+      cleanDoc(DEFAULT_CMV_SETTINGS as unknown as Record<string, unknown>),
+      { merge: true },
+    );
+  }
 
-  const ingCount = await commitBatchDocs(
-    'ingredients',
-    getCatalogIngredientsSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
-  const catCount = await commitBatchDocs(
-    'cmv_categories',
-    getCatalogCategoriesSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
-  const subCount = await commitBatchDocs(
-    'subrecipes',
-    getCatalogSubRecipesSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
-  const prodCount = await commitBatchDocs(
-    'products',
-    getCatalogProductsSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
-  const taskCount = await commitBatchDocs(
-    'tasks',
-    getUrcaStarterChecklist() as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
-  await setDoc(
-    doc(db, 'inventory_periods', `urca_${month}`),
-    cleanDoc(getUrcaStarterInventoryPeriod('urca', month) as unknown as Record<string, unknown>),
-    { merge: true },
-  );
-  const invCount = await commitBatchDocs(
-    'inventory_items',
-    getUrcaStarterInventory(month, 'urca') as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
-  const valCount = await commitBatchDocs(
-    'stock_valuations',
-    getStarterStockValuationSeed('urca') as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
-  const invoiceCount = await commitBatchDocs(
-    'invoices',
-    getStarterInvoicesSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
-  const salesCount = await commitBatchDocs(
-    'monthly_sales',
-    getStarterMonthlySalesSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
-  const payCount = await commitBatchDocs(
-    'payments',
-    getStarterPaymentsSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
+  const ingCount = (await isColEmpty('ingredients'))
+    ? await commitBatchDocs(
+        'ingredients',
+        getCatalogIngredientsSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
+      )
+    : 0;
+  const catCount = (await isColEmpty('cmv_categories'))
+    ? await commitBatchDocs(
+        'cmv_categories',
+        getCatalogCategoriesSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
+      )
+    : 0;
+  const subCount = (await isColEmpty('subrecipes'))
+    ? await commitBatchDocs(
+        'subrecipes',
+        getCatalogSubRecipesSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
+      )
+    : 0;
+  const prodCount = (await isColEmpty('products'))
+    ? await commitBatchDocs(
+        'products',
+        getCatalogProductsSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
+      )
+    : 0;
+  const taskCount = (await isColEmpty('tasks'))
+    ? await commitBatchDocs(
+        'tasks',
+        getUrcaStarterChecklist() as unknown as Array<{ id: string } & Record<string, unknown>>,
+      )
+    : 0;
+  if (await isColEmpty('inventory_periods')) {
+    await setDoc(
+      doc(db, 'inventory_periods', `urca_${month}`),
+      cleanDoc(getUrcaStarterInventoryPeriod('urca', month) as unknown as Record<string, unknown>),
+      { merge: true },
+    );
+  }
+  const invCount = (await isColEmpty('inventory_items'))
+    ? await commitBatchDocs(
+        'inventory_items',
+        getUrcaStarterInventory(month, 'urca') as unknown as Array<{ id: string } & Record<string, unknown>>,
+      )
+    : 0;
+  const valCount = (await isColEmpty('stock_valuations'))
+    ? await commitBatchDocs(
+        'stock_valuations',
+        getStarterStockValuationSeed('urca') as unknown as Array<{ id: string } & Record<string, unknown>>,
+      )
+    : 0;
+  const invoiceCount = (await isColEmpty('invoices'))
+    ? await commitBatchDocs(
+        'invoices',
+        getStarterInvoicesSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
+      )
+    : 0;
+  const salesCount = (await isColEmpty('monthly_sales'))
+    ? await commitBatchDocs(
+        'monthly_sales',
+        getStarterMonthlySalesSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
+      )
+    : 0;
+  const payCount = (await isColEmpty('payments'))
+    ? await commitBatchDocs(
+        'payments',
+        getStarterPaymentsSeed() as unknown as Array<{ id: string } & Record<string, unknown>>,
+      )
+    : 0;
 
   await writeAuditLog({
     actorEmail,

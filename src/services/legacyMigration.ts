@@ -1244,57 +1244,130 @@ export async function inspectBackupFile(
         warnings.push('Array JSON raiz não possui campos reconhecidos.');
       }
     } else if (parsedUnknown && typeof parsedUnknown === 'object') {
-      const parsed = parsedUnknown as Record<string, unknown>;
-      const keys = Object.keys(parsed);
-
-      if (keys.some((k) => k === 'revenueStores' || k === 'revenueEntries')) {
-        detectedLegacyFormat = 'Exportação Legada Gestão Crepelocks (Rede Executiva)';
-      } else if (keys.includes('subRecipes') && (keys.includes('settings') || keys.includes('products'))) {
-        detectedLegacyFormat = 'Exportação Legada Crepelocks-CMV';
-      } else if (keys.includes('invoices') && !keys.includes('tasks') && !keys.includes('products')) {
-        detectedLegacyFormat = 'Exportação Legada NOTAS-WEB / Crepelocks Boletos';
-      } else if (keys.includes('tasks') || keys.includes('stock_valuation_items') || keys.includes('stockValuation')) {
-        detectedLegacyFormat = 'Exportação Legada Gestão Urca';
-      }
-
-      const mapKey = (key: string, targetCol: BackupCollectionName) => {
-        const val = parsed[key];
-        if (Array.isArray(val)) pushRaw(targetCol, val);
-        else if (val && typeof val === 'object' && targetCol === 'cmv_settings') {
-          pushRaw(targetCol, [val as Record<string, unknown>]);
+      const detectLabelFromKeys = (obj: Record<string, unknown>) => {
+        const keys = Object.keys(obj);
+        if (keys.some((k) => k === 'revenueStores' || k === 'revenueEntries')) {
+          detectedLegacyFormat = 'Exportação Legada Gestão Crepelocks (Rede Executiva)';
+        } else if (
+          keys.includes('system_state') ||
+          (keys.includes('subRecipes') && (keys.includes('settings') || keys.includes('products')))
+        ) {
+          detectedLegacyFormat = 'Exportação Legada Crepelocks-CMV';
+        } else if (keys.includes('invoices') && !keys.includes('tasks') && !keys.includes('products')) {
+          detectedLegacyFormat = 'Exportação Legada NOTAS-WEB / Crepelocks Boletos';
+        } else if (keys.includes('tasks') || keys.includes('stock_valuation_items') || keys.includes('stockValuation')) {
+          detectedLegacyFormat = 'Exportação Legada Gestão Urca';
+        } else if (keys.includes('databases') || (keys.includes('collections') && keys.includes('projectId'))) {
+          detectedLegacyFormat = 'Exportação Direta Firebase (Admin SDK)';
         }
       };
 
-      mapKey('stores', 'stores');
-      mapKey('revenueStores', 'stores');
-      mapKey('invoices', 'invoices');
-      mapKey('monthlySales', 'monthly_sales');
-      mapKey('monthly_sales', 'monthly_sales');
-      mapKey('revenueEntries', 'monthly_sales');
-      mapKey('ingredients', 'ingredients');
-      mapKey('subRecipes', 'subrecipes');
-      mapKey('subrecipes', 'subrecipes');
-      mapKey('products', 'products');
-      mapKey('cmvSettings', 'cmv_settings');
-      mapKey('cmv_settings', 'cmv_settings');
-      mapKey('settings', 'cmv_settings');
-      mapKey('cmvCategories', 'cmv_categories');
-      mapKey('cmv_categories', 'cmv_categories');
-      mapKey('categories', 'cmv_categories');
-      mapKey('tasks', 'tasks');
-      mapKey('payments', 'payments');
-      mapKey('inventoryPeriods', 'inventory_periods');
-      mapKey('inventory_periods', 'inventory_periods');
-      mapKey('inventoryItems', 'inventory_items');
-      mapKey('inventory_items', 'inventory_items');
-      mapKey('stockValuations', 'stock_valuations');
-      mapKey('stock_valuations', 'stock_valuations');
-      mapKey('stock_valuation_items', 'stock_valuations');
-      mapKey('stockValuation', 'stock_valuations');
-      mapKey('invites', 'user_invites');
-      mapKey('user_invites', 'user_invites');
-      mapKey('userInvites', 'user_invites');
-      mapKey('users', 'user_invites');
+      const ingestObjectRecord = (obj: Record<string, unknown>, depth = 0) => {
+        if (depth > 5) return;
+        detectLabelFromKeys(obj);
+
+        if (Array.isArray(obj.databases)) {
+          for (const entry of obj.databases) {
+            if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+              ingestObjectRecord(entry as Record<string, unknown>, depth + 1);
+            }
+          }
+        }
+
+        if (obj.collections && typeof obj.collections === 'object' && !Array.isArray(obj.collections)) {
+          ingestObjectRecord(obj.collections as Record<string, unknown>, depth + 1);
+        }
+
+        if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) {
+          ingestObjectRecord(obj.data as Record<string, unknown>, depth + 1);
+        }
+
+        if (obj.system_state) {
+          if (Array.isArray(obj.system_state)) {
+            for (const stateDoc of obj.system_state) {
+              if (stateDoc && typeof stateDoc === 'object' && !Array.isArray(stateDoc)) {
+                ingestObjectRecord(stateDoc as Record<string, unknown>, depth + 1);
+              }
+            }
+          } else if (typeof obj.system_state === 'object') {
+            for (const stateDoc of Object.values(obj.system_state as Record<string, unknown>)) {
+              if (stateDoc && typeof stateDoc === 'object' && !Array.isArray(stateDoc)) {
+                ingestObjectRecord(stateDoc as Record<string, unknown>, depth + 1);
+              }
+            }
+          }
+        }
+
+        const mapKey = (key: string, targetCol: BackupCollectionName) => {
+          const val = obj[key];
+          if (val === undefined || val === null) return;
+          if (Array.isArray(val)) {
+            if (targetCol === 'cmv_categories') {
+              const normalizedCatRows = val.map((entry) =>
+                typeof entry === 'string' ? { name: entry, type: 'product' } : entry,
+              );
+              pushRaw(targetCol, normalizedCatRows);
+            } else {
+              pushRaw(targetCol, val);
+            }
+          } else if (typeof val === 'object') {
+            const valObj = val as Record<string, unknown>;
+            if (targetCol === 'cmv_settings') {
+              const looksLikeSettingsDoc =
+                'cards' in valObj ||
+                'roundingRule' in valObj ||
+                'kitViagemCost' in valObj ||
+                'embalagemLojaCost' in valObj;
+              if (looksLikeSettingsDoc) {
+                pushRaw(targetCol, [valObj]);
+              } else {
+                const nested = Object.entries(valObj)
+                  .filter(([, child]) => child && typeof child === 'object' && !Array.isArray(child))
+                  .map(([docId, child]) => ({ id: docId, ...(child as Record<string, unknown>) }));
+                if (nested.length > 0) pushRaw(targetCol, nested);
+              }
+            } else {
+              const docRows = Object.entries(valObj)
+                .filter(([, child]) => child && typeof child === 'object' && !Array.isArray(child))
+                .map(([docId, child]) => ({ id: docId, ...(child as Record<string, unknown>) }));
+              if (docRows.length > 0) pushRaw(targetCol, docRows);
+            }
+          }
+        };
+
+        mapKey('stores', 'stores');
+        mapKey('revenueStores', 'stores');
+        mapKey('invoices', 'invoices');
+        mapKey('monthlySales', 'monthly_sales');
+        mapKey('monthly_sales', 'monthly_sales');
+        mapKey('revenueEntries', 'monthly_sales');
+        mapKey('ingredients', 'ingredients');
+        mapKey('subRecipes', 'subrecipes');
+        mapKey('subrecipes', 'subrecipes');
+        mapKey('products', 'products');
+        mapKey('cmvSettings', 'cmv_settings');
+        mapKey('cmv_settings', 'cmv_settings');
+        mapKey('settings', 'cmv_settings');
+        mapKey('cmvCategories', 'cmv_categories');
+        mapKey('cmv_categories', 'cmv_categories');
+        mapKey('categories', 'cmv_categories');
+        mapKey('tasks', 'tasks');
+        mapKey('payments', 'payments');
+        mapKey('inventoryPeriods', 'inventory_periods');
+        mapKey('inventory_periods', 'inventory_periods');
+        mapKey('inventoryItems', 'inventory_items');
+        mapKey('inventory_items', 'inventory_items');
+        mapKey('stockValuations', 'stock_valuations');
+        mapKey('stock_valuations', 'stock_valuations');
+        mapKey('stock_valuation_items', 'stock_valuations');
+        mapKey('stockValuation', 'stock_valuations');
+        mapKey('invites', 'user_invites');
+        mapKey('user_invites', 'user_invites');
+        mapKey('userInvites', 'user_invites');
+        mapKey('users', 'user_invites');
+      };
+
+      ingestObjectRecord(parsedUnknown as Record<string, unknown>);
     }
   }
 
@@ -1580,7 +1653,6 @@ export async function migrateFromLegacySource(
     if (source.id === 'previous-aistudio') {
       const copyCols: BackupCollectionName[] = [
         'stores',
-        'user_invites',
         'cmv_settings',
         'cmv_categories',
         'ingredients',
@@ -1593,16 +1665,27 @@ export async function migrateFromLegacySource(
         'inventory_periods',
         'inventory_items',
         'stock_valuations',
+        'user_invites',
       ];
+      const colWarnings: string[] = [];
       for (const colName of copyCols) {
-        const snap = await getDocs(collection(legacyDb, colName));
-        if (!snap.empty) {
-          const docs = snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Record<string, unknown>),
-          }));
-          importedCounts[colName] = await commitBatchDocs(colName, docs);
+        try {
+          const snap = await getDocs(collection(legacyDb, colName));
+          if (!snap.empty) {
+            const docs = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Record<string, unknown>),
+            }));
+            importedCounts[colName] = await commitBatchDocs(colName, docs);
+          }
+        } catch (colErr) {
+          colWarnings.push(
+            `${colName}: ${colErr instanceof Error ? colErr.message : 'erro'}`,
+          );
         }
+      }
+      if (Object.keys(importedCounts).length === 0 && colWarnings.length > 0) {
+        throw new Error(colWarnings[0]);
       }
     } else if (source.id === 'notas-web' || source.id === 'stockcrepelocks') {
       const storesSnap = await getDocs(collection(legacyDb, 'stores'));
@@ -1681,6 +1764,7 @@ export async function migrateFromLegacySource(
       }
     } else if (source.id === 'crepelocks-cmv') {
       const stateSnap = await getDocs(collection(legacyDb, 'system_state'));
+      const validMarkupKeys = ['delivery', 'store', 'promo1', 'promo2', 'custom'];
       for (const docSnap of stateSnap.docs) {
         const state = docSnap.data() as Record<string, unknown>;
         if (Array.isArray(state.ingredients)) {
@@ -1735,10 +1819,16 @@ export async function migrateFromLegacySource(
             storePrice: Number(x.storePrice || 0),
             ifoodPrice: Number(x.ifoodPrice || 0),
             expressPrice:
-              x.expressPrice !== undefined ? Number(x.expressPrice) : undefined,
+              x.expressPrice !== undefined && x.expressPrice !== ''
+                ? Number(x.expressPrice)
+                : undefined,
             targetMarkup: Number(x.targetMarkup || 4.17),
-            storeMarkupKey: x.storeMarkupKey as ProductRecipeRecord['storeMarkupKey'],
-            deliveryMarkupKey: x.deliveryMarkupKey as ProductRecipeRecord['deliveryMarkupKey'],
+            storeMarkupKey: validMarkupKeys.includes(String(x.storeMarkupKey))
+              ? (x.storeMarkupKey as ProductRecipeRecord['storeMarkupKey'])
+              : undefined,
+            deliveryMarkupKey: validMarkupKeys.includes(String(x.deliveryMarkupKey))
+              ? (x.deliveryMarkupKey as ProductRecipeRecord['deliveryMarkupKey'])
+              : undefined,
             storeMarkupConfirmed:
               typeof x.storeMarkupConfirmed === 'boolean'
                 ? x.storeMarkupConfirmed
@@ -1748,10 +1838,17 @@ export async function migrateFromLegacySource(
                 ? x.deliveryMarkupConfirmed
                 : undefined,
             promoDiscountPct:
-              x.promoDiscountPct !== undefined ? Number(x.promoDiscountPct) : undefined,
-            comboDiscountType: x.comboDiscountType as ProductRecipeRecord['comboDiscountType'],
+              x.promoDiscountPct !== undefined && x.promoDiscountPct !== ''
+                ? Number(x.promoDiscountPct)
+                : undefined,
+            comboDiscountType:
+              x.comboDiscountType === 'pct' || x.comboDiscountType === 'brl'
+                ? (x.comboDiscountType as ProductRecipeRecord['comboDiscountType'])
+                : undefined,
             comboDiscountValue:
-              x.comboDiscountValue !== undefined ? Number(x.comboDiscountValue) : undefined,
+              x.comboDiscountValue !== undefined && x.comboDiscountValue !== ''
+                ? Number(x.comboDiscountValue)
+                : undefined,
             skipDefaultPackaging:
               typeof x.skipDefaultPackaging === 'boolean'
                 ? x.skipDefaultPackaging
