@@ -28,8 +28,8 @@ export const MODULE_DEFINITIONS: Array<{
   },
   {
     id: 'store_ops',
-    label: 'Gestão Urca',
-    description: 'Checklist diário, pagamentos, inventário físico e valoração de estoque.',
+    label: 'Gestão de Lojas',
+    description: 'Operação por unidade: visão geral, checklist, pagamentos, inventário, compra de estoque e auditoria.',
   },
   {
     id: 'cmv',

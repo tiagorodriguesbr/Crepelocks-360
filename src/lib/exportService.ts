@@ -1,7 +1,9 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
+import { emailToInviteId, normalizeEmail } from './rbac';
 import type { UnifiedCollectionsSnapshot } from './unifiedStore';
+import type { UserInvite } from '../types/unified';
 
 export function exportRowsToExcel(
   sheetName: string,
@@ -54,10 +56,40 @@ export function exportTableToPdf(
 }
 
 export function downloadUnifiedBackupJson(snapshot: UnifiedCollectionsSnapshot) {
+  const mergedInvitesMap = new Map<string, UserInvite>();
+  for (const inv of snapshot.invites) {
+    const email = normalizeEmail(inv.email);
+    if (!email) continue;
+    mergedInvitesMap.set(email, {
+      ...inv,
+      id: inv.id || emailToInviteId(email),
+      email,
+    });
+  }
+  for (const u of snapshot.users) {
+    const email = normalizeEmail(u.email);
+    if (!email || mergedInvitesMap.has(email)) continue;
+    mergedInvitesMap.set(email, {
+      id: emailToInviteId(email),
+      email,
+      name: u.name,
+      role: u.role,
+      active: u.active,
+      fullAccessEnabled: u.fullAccessEnabled,
+      allStores: u.allStores,
+      allowedStoreIds: u.allowedStoreIds || [],
+      modulePermissions: u.modulePermissions,
+      createdAt: u.createdAt,
+      updatedAt: u.updatedAt,
+      updatedBy: u.updatedBy,
+    });
+  }
+
   const payload = {
     exportedAt: new Date().toISOString(),
     platform: 'Crepelocks 360',
     ...snapshot,
+    invites: Array.from(mergedInvitesMap.values()),
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], {
     type: 'application/json;charset=utf-8',

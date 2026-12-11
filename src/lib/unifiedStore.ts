@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDoc,
   getDocs,
   limit,
@@ -21,7 +22,7 @@ import {
 } from './firebase';
 import {
   emailToInviteId,
-  isBootstrappedAdminEmail,
+  isBootstrappedAdminUser,
   normalizeEmail,
 } from './rbac';
 import {
@@ -77,10 +78,11 @@ export async function syncOrBootstrapUserProfile(
   const uid = firebaseUser.uid;
   const email = normalizeEmail(firebaseUser.email);
   const now = new Date().toISOString();
-  const isRootAdmin = isBootstrappedAdminEmail(email);
+  const isRootAdmin = isBootstrappedAdminUser(email, uid);
 
   const userRef = doc(db, 'users', uid);
   try {
+    await enableNetwork(db).catch(() => {});
     const existingSnap = await getDoc(userRef);
     const inviteId = email ? emailToInviteId(email) : '';
     let invite: UserInvite | null = null;
@@ -98,19 +100,29 @@ export async function syncOrBootstrapUserProfile(
 
     if (existingSnap.exists()) {
       const current = existingSnap.data() as UserProfile;
-      if (isRootAdmin && (!current.active || current.role !== 'socio' || !current.fullAccessEnabled)) {
+      const hasValidRootRole =
+        current.role === 'socio' || current.role === 'diretor';
+      if (
+        isRootAdmin &&
+        (!current.active ||
+          !hasValidRootRole ||
+          !current.fullAccessEnabled ||
+          !current.allStores)
+      ) {
+        const effectiveEmail = email || current.email || BOOTSTRAPPED_ADMIN_EMAIL;
+        const preservedRole = current.role === 'diretor' ? 'diretor' : 'socio';
         const updated: UserProfile = {
           ...current,
-          email,
+          email: effectiveEmail,
           name: firebaseUser.displayName || current.name || 'Tiago Rodrigues',
-          role: 'socio',
+          role: preservedRole,
           active: true,
           fullAccessEnabled: true,
           allStores: true,
           modulePermissions: FULL_ADMIN_PERMISSIONS,
           photoURL: firebaseUser.photoURL || current.photoURL || '',
           updatedAt: now,
-          updatedBy: email,
+          updatedBy: effectiveEmail,
         };
         await setDoc(userRef, cleanDoc(updated as unknown as Record<string, unknown>));
         return updated;
@@ -118,12 +130,23 @@ export async function syncOrBootstrapUserProfile(
       return current;
     }
 
+    if (!isRootAdmin && !firebaseUser.emailVerified) {
+      throw new Error(
+        'Esta conta ainda não possui perfil liberado pelo Administrador. Solicite o cadastro na aba Administração ou entre com sua conta Google autorizada.',
+      );
+    }
+
     const profile: UserProfile = isRootAdmin
       ? {
           uid,
           email: email || BOOTSTRAPPED_ADMIN_EMAIL,
-          name: firebaseUser.displayName || 'Tiago Rodrigues',
-          role: 'socio',
+          name:
+            invite?.name ||
+            firebaseUser.displayName ||
+            (email && email !== BOOTSTRAPPED_ADMIN_EMAIL
+              ? email.split('@')[0]
+              : 'Tiago Rodrigues'),
+          role: invite?.role === 'diretor' ? 'diretor' : 'socio',
           active: true,
           fullAccessEnabled: true,
           allStores: true,
@@ -431,25 +454,40 @@ export async function saveUserInviteAndSyncActiveUser(
   existingUsers: UserProfile[],
   actorEmail: string,
   actorName: string,
+  explicitUid?: string,
 ) {
   await upsertDocRecord('user_invites', invite);
   const matchedUser = existingUsers.find(
-    (u) => normalizeEmail(u.email) === normalizeEmail(invite.email),
+    (u) =>
+      (explicitUid && u.uid === explicitUid) ||
+      normalizeEmail(u.email) === normalizeEmail(invite.email),
   );
-  if (matchedUser) {
+  const targetUid = matchedUser?.uid || explicitUid;
+  if (targetUid) {
     const updatedUser: UserProfile = {
-      ...matchedUser,
+      uid: targetUid,
+      email: normalizeEmail(invite.email),
       name: invite.name,
       role: invite.role,
       active: invite.active,
       fullAccessEnabled: invite.fullAccessEnabled,
       allStores: invite.allStores,
-      allowedStoreIds: invite.allowedStoreIds,
+      allowedStoreIds: invite.allowedStoreIds || [],
       modulePermissions: invite.modulePermissions,
+      inviteId: invite.id,
+      photoURL: matchedUser?.photoURL || '',
+      createdAt: matchedUser?.createdAt || invite.createdAt,
       updatedAt: invite.updatedAt,
       updatedBy: actorEmail,
     };
-    await upsertDocRecord('users', updatedUser, undefined, updatedUser.uid);
+    try {
+      await setDoc(
+        doc(db, 'users', targetUid),
+        cleanDoc(updatedUser as unknown as Record<string, unknown>),
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${targetUid}`);
+    }
   }
   await writeAuditLog({
     actorEmail,

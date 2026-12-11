@@ -1,12 +1,10 @@
 {
-  "projectId": "coastal-plate-llxdt",
-  "appId": "1:792123727392:web:82a95b7c0c8ecf78e1a645",
-  "apiKey": "AIzaSyB9_paKJxkhBTampuejiQ4TFP1YUpNXwCY",
-  "authDomain": "coastal-plate-llxdt.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-d29d64c8-fc58-4f0c-8982-ee3099432361",
-  "storageBucket": "coastal-plate-llxdt.firebasestorage.app",
-  "messagingSenderId": "792123727392",
-  "measurementId": "",
-  "oAuthClientId": "792123727392-em0gdc0hre01145sntg1h3hbs3kg3fjp.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "projectId": "crepelocks-360",
+  "appId": "1:312793898815:web:3d52cfafaa3b443d54bd8a",
+  "apiKey": "AIzaSyAty9e8fBarGhifdcEaYdAG-zFDRIj1Meg",
+  "authDomain": "crepelocks-360.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "crepelocks-360.firebasestorage.app",
+  "messagingSenderId": "312793898815",
+  "measurementId": "G-X1MXF29X6X"
 }

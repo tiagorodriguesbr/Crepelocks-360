@@ -14,18 +14,14 @@ import {
 import {
   AlertTriangle,
   ArrowDownToLine,
-  Building2,
   Calculator,
   CalendarClock,
   Check,
   CheckCircle2,
-  CheckSquare,
   ClipboardList,
-  CreditCard,
   Download,
   FileSpreadsheet,
   FolderPlus,
-  History,
   Package,
   Pencil,
   Plus,
@@ -51,7 +47,6 @@ import {
 } from '../lib/seedCatalogs';
 import { deleteDocRecord, upsertBatchRecords, upsertDocRecord } from '../lib/unifiedStore';
 import {
-  ROLE_LABELS,
   type AuditLogRecord,
   type ChecklistTask,
   type CmvCategoryRecord,
@@ -75,12 +70,15 @@ export type OpsSubTab =
   | 'inventory'
   | 'valuation'
   | 'reports'
-  | 'store_audit'
-  | 'store_team';
+  | 'store_audit';
 
 interface StoreOperationsViewProps {
   stores: StoreUnit[];
   selectedStoreId: string;
+  activeStoreId?: string;
+  onStoreChange?: (storeId: string) => void;
+  valuationEnabled?: boolean;
+  onEnableValuation?: () => void;
   tasks: ChecklistTask[];
   payments: StorePayment[];
   inventoryPeriods: InventoryPeriodRecord[];
@@ -189,6 +187,9 @@ const isTaskUrgent = (task: ChecklistTask): boolean => {
 export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
   stores,
   selectedStoreId,
+  activeStoreId,
+  valuationEnabled = true,
+  onEnableValuation,
   tasks,
   payments,
   inventoryPeriods,
@@ -200,10 +201,8 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
   currentUser,
   canEdit,
   canAdmin,
-  isFullAdmin = false,
   activeSubTab,
   onSubTabChange,
-  onOpenStoreModal,
 }) => {
   const [subTab, setSubTab] = useState<OpsSubTab>(activeSubTab || 'overview');
   useEffect(() => {
@@ -217,29 +216,25 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
 
   const defaultStoreId = useMemo(
     () =>
-      selectedStoreId === 'all'
+      activeStoreId ||
+      (selectedStoreId === 'all'
         ? stores.find((s) => s.id === 'urca')?.id || stores[0]?.id || 'urca'
-        : selectedStoreId,
-    [selectedStoreId, stores],
+        : selectedStoreId),
+    [activeStoreId, selectedStoreId, stores],
   );
 
-  // Selected store specifically for Inventory & Valuation period ops when Global='all'
-  const [opsStoreId, setOpsStoreId] = useState<string>(defaultStoreId);
+  const [internalStoreId, setInternalStoreId] = useState<string>(defaultStoreId);
+  const opsStoreId = activeStoreId || internalStoreId;
+
   useEffect(() => {
-    if (selectedStoreId !== 'all') {
-      setOpsStoreId(selectedStoreId);
-    } else if (!stores.some((s) => s.id === opsStoreId)) {
-      setOpsStoreId(defaultStoreId);
+    if (activeStoreId) {
+      setInternalStoreId(activeStoreId);
+    } else if (selectedStoreId !== 'all') {
+      setInternalStoreId(selectedStoreId);
+    } else if (!stores.some((s) => s.id === internalStoreId)) {
+      setInternalStoreId(defaultStoreId);
     }
-  }, [selectedStoreId, defaultStoreId, stores, opsStoreId]);
-
-  const visibleStoreIds = useMemo(
-    () =>
-      new Set(
-        selectedStoreId === 'all' ? stores.map((s) => s.id) : [selectedStoreId],
-      ),
-    [stores, selectedStoreId],
-  );
+  }, [activeStoreId, selectedStoreId, defaultStoreId, stores, internalStoreId]);
 
   const storeNameMap = useMemo(
     () => new Map(stores.map((s) => [s.id, s.name])),
@@ -247,12 +242,12 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
   );
 
   const filteredTasks = useMemo(
-    () => tasks.filter((t) => visibleStoreIds.has(t.storeId)),
-    [tasks, visibleStoreIds],
+    () => tasks.filter((t) => t.storeId === opsStoreId),
+    [tasks, opsStoreId],
   );
   const filteredPayments = useMemo(
-    () => payments.filter((p) => visibleStoreIds.has(p.storeId)),
-    [payments, visibleStoreIds],
+    () => payments.filter((p) => p.storeId === opsStoreId),
+    [payments, opsStoreId],
   );
 
   // ---------------- PARTNER SPLIT & OVERVIEW ----------------
@@ -410,7 +405,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
   const openTaskModal = (task?: ChecklistTask) => {
     const parsed = parseTaskRecurrence(task?.notes);
     setEditingTask(task || null);
-    setTStoreId(task?.storeId || defaultStoreId);
+    setTStoreId(task?.storeId || opsStoreId);
     setTTitle(task?.title || '');
     setTCategory(task?.category || 'Operacional');
     setTPriority(task?.priority || 'media');
@@ -517,7 +512,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
   const [pDesc, setPDesc] = useState('');
   const [pSupplier, setPSupplier] = useState('');
   const [pCategory, setPCategory] = useState('Operacional');
-  const [pPayer, setPPayer] = useState('Empresa Creps Urca');
+  const [pPayer, setPPayer] = useState('Conta da Loja');
   const [pCustomPayer, setPCustomPayer] = useState('');
   const [pMethod, setPMethod] = useState<PaymentMethod>('PIX');
   const [pReceiptRef, setPReceiptRef] = useState('');
@@ -528,7 +523,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
   const [pNotes, setPNotes] = useState('');
 
   const payerOptions = useMemo(() => {
-    const set = new Set<string>(['Empresa Creps Urca', ...partnerNamesPool]);
+    const set = new Set<string>(['Conta da Loja', ...partnerNamesPool]);
     filteredPayments.forEach((p) => {
       if (p.payer?.trim()) set.add(p.payer.trim());
     });
@@ -546,7 +541,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
   const visiblePayments = useMemo(() => {
     const q = pSearch.trim().toLowerCase();
     return filteredPayments
-      .filter((p) => pPayerFilter === 'all' || (p.payer || 'Empresa Creps Urca') === pPayerFilter)
+      .filter((p) => pPayerFilter === 'all' || (p.payer || 'Conta da Loja') === pPayerFilter)
       .filter((p) => pCatFilter === 'all' || p.category === pCatFilter)
       .filter((p) => pStatusFilter === 'all' || p.status === pStatusFilter)
       .filter((p) => pMonthFilter === 'all' || p.dueDate.startsWith(pMonthFilter))
@@ -563,11 +558,11 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
 
   const openPayModal = (pay?: StorePayment) => {
     setEditingPayment(pay || null);
-    setPStoreId(pay?.storeId || defaultStoreId);
+    setPStoreId(pay?.storeId || opsStoreId);
     setPDesc(pay?.description || '');
     setPSupplier(pay?.supplier || '');
     setPCategory(pay?.category || 'Operacional');
-    const resolvedPayer = pay?.payer || 'Empresa Creps Urca';
+    const resolvedPayer = pay?.payer || 'Conta da Loja';
     if (payerOptions.includes(resolvedPayer)) {
       setPPayer(resolvedPayer);
       setPCustomPayer('');
@@ -592,7 +587,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
       editingPayment?.id ||
       `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const resolvedPayer =
-      pPayer === '__custom__' ? pCustomPayer.trim() || 'Empresa Creps Urca' : pPayer;
+      pPayer === '__custom__' ? pCustomPayer.trim() || 'Conta da Loja' : pPayer;
 
     const payload: StorePayment = {
       id,
@@ -1225,33 +1220,20 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
             {storeNameMap.get(opsStoreId) || 'Operação de Loja'} · Gestão da Unidade
           </h2>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Visão geral, checklist com prazos, pagamentos entre sócios, inventário mensal, compra de estoque, relatórios, auditoria e equipe
+            Operação, checklist, pagamentos entre sócios, inventário e auditoria
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isFullAdmin && onOpenStoreModal && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  const current = stores.find((s) => s.id === opsStoreId);
-                  onOpenStoreModal(current);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#223125] dark:bg-[#121C14] dark:text-slate-200 whitespace-nowrap shrink-0"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                Editar Loja
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenStoreModal()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#193920]/30 bg-[#EBF3EC] px-3 py-2 text-xs font-semibold text-[#193920] hover:bg-[#DCEBDD] dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200 whitespace-nowrap shrink-0"
-              >
-                <Building2 className="h-3.5 w-3.5" />
-                + Nova Loja
-              </button>
-            </>
+          {canEdit && !valuationEnabled && onEnableValuation && (
+            <button
+              type="button"
+              onClick={onEnableValuation}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[#193920]/40 bg-white px-3 py-2 text-xs font-semibold text-[#193920] hover:bg-[#EBF3EC] dark:border-emerald-700 dark:bg-[#121C14] dark:text-emerald-300 whitespace-nowrap shrink-0"
+            >
+              <Calculator className="h-3.5 w-3.5" />
+              + Ativar Compra de Estoque
+            </button>
           )}
           {canEdit && (
             <button
@@ -1264,39 +1246,6 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
             </button>
           )}
         </div>
-      </div>
-
-      <div className="flex items-center gap-1 overflow-x-auto rounded-lg border border-[#E2E7E2] bg-white p-1 dark:border-[#223125] dark:bg-[#121C14]">
-        {(
-          [
-            ['overview', 'Visão Geral', Wallet],
-            [
-              'checklist',
-              `Checklist (${filteredTasks.length})${overviewStats.urgentTasksCount > 0 ? ` · ${overviewStats.urgentTasksCount} urg.` : ''}`,
-              CheckSquare,
-            ],
-            ['payments', `Pagamentos (${filteredPayments.length})`, CreditCard],
-            ['inventory', `Inventário (${storeMonthInventory.length})`, Package],
-            ['valuation', `Compra de Estoque (${storeValuations.length})`, Calculator],
-            ['reports', 'Relatórios', FileSpreadsheet],
-            ['store_audit', 'Auditoria', History],
-            ['store_team', 'Equipe', Users],
-          ] as Array<[OpsSubTab, string, React.ComponentType<{ className?: string }>]>
-        ).map(([id, label, Icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => selectSubTab(id)}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition whitespace-nowrap shrink-0 ${
-              subTab === id
-                ? 'bg-[#193920] text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
-            }`}
-          >
-            <Icon className="h-3.5 w-3.5" />
-            {label}
-          </button>
-        ))}
       </div>
 
       {/* ===================== 1. OVERVIEW & PARTNER SPLIT ===================== */}
@@ -1374,7 +1323,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
                       );
                     })}
                     <div className="flex items-center justify-between border-t border-dashed border-[#E2E7E2] pt-1 text-xs dark:border-[#223125]">
-                      <span className="truncate text-slate-500">Empresa Creps Urca</span>
+                      <span className="truncate text-slate-500">Conta da Loja / Empresa</span>
                       <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
                         {formatBRL(overviewStats.companySpent)}
                       </span>
@@ -1611,7 +1560,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
                         Descricao: p.description,
                         Fornecedor: p.supplier,
                         Categoria: p.category,
-                        Pagador: p.payer || 'Empresa Creps Urca',
+                        Pagador: p.payer || 'Conta da Loja',
                         Metodo: p.paymentMethod || 'PIX',
                         Vencimento: p.dueDate,
                         Valor: p.amount,
@@ -1918,7 +1867,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
                       Descricao: p.description,
                       Fornecedor: p.supplier,
                       Categoria: p.category,
-                      Pagador: p.payer || 'Empresa Creps Urca',
+                      Pagador: p.payer || 'Conta da Loja',
                       Metodo: p.paymentMethod || 'PIX',
                       Comprovante: p.receiptRef || '',
                       Vencimento: p.dueDate,
@@ -1980,7 +1929,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
                       </td>
                       <td className="px-4 py-3 text-xs">
                         <p className="font-medium text-slate-800 dark:text-slate-200">
-                          {p.payer || 'Empresa Creps Urca'}
+                          {p.payer || 'Conta da Loja'}
                         </p>
                         <p className="text-slate-500">{p.paymentMethod || 'PIX'}</p>
                       </td>
@@ -2086,19 +2035,6 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
           <div className="rounded-xl border border-[#E2E7E2] bg-white p-4 dark:border-[#223125] dark:bg-[#121C14]">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-3">
-                {selectedStoreId === 'all' && (
-                  <select
-                    value={opsStoreId}
-                    onChange={(e) => setOpsStoreId(e.target.value)}
-                    className="rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-3 py-2 text-xs font-semibold dark:border-[#223125] dark:bg-[#0B120D]"
-                  >
-                    {stores.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
                 <input
                   type="month"
                   value={month}
@@ -2515,20 +2451,6 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
           {/* Sheet Title & Reference Date Header */}
           <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-[#E2E7E2] bg-white p-4 dark:border-[#223125] dark:bg-[#121C14]">
             <div className="flex flex-1 flex-wrap items-end gap-3">
-              {selectedStoreId === 'all' && (
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-500">Loja</label>
-                  <select
-                    value={opsStoreId}
-                    onChange={(e) => setOpsStoreId(e.target.value)}
-                    className="mt-1 rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-3 py-2 text-xs font-semibold dark:border-[#223125] dark:bg-[#0B120D]"
-                  >
-                    {stores.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
               <div className="min-w-[200px] flex-1">
                 <label className="block text-[11px] font-medium text-slate-500">
                   Título da Planilha de Compra
@@ -3003,7 +2925,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
         const storeLogs = auditLogs.filter(
           (log) =>
             log.module === 'store_ops' &&
-            (!log.storeId || selectedStoreId === 'all' || log.storeId === opsStoreId),
+            log.storeId === opsStoreId,
         );
         const actionOpts = Array.from(new Set(storeLogs.map((l) => l.action))).sort();
         const q = auditSearch.trim().toLowerCase();
@@ -3092,69 +3014,6 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
           </div>
         );
       })()}
-
-      {/* ===================== 8. EQUIPE DA UNIDADE ===================== */}
-      {subTab === 'store_team' && (
-        <div className="space-y-4">
-          <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
-            <h3 className="font-display text-base font-bold">
-              Equipe &amp; Sócios com Acesso à Unidade
-            </h3>
-            <p className="text-xs text-slate-500">
-              Usuários ativos habilitados para operar ou gerenciar {storeNameMap.get(opsStoreId) || 'esta loja'}
-            </p>
-          </div>
-          <div className="overflow-hidden rounded-xl border border-[#E2E7E2] bg-white dark:border-[#223125] dark:bg-[#121C14]">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#F6F8F6] text-slate-600 dark:bg-[#0B120D] dark:text-slate-400">
-                <tr>
-                  <th className="px-4 py-3">Nome</th>
-                  <th className="px-4 py-3">E-mail</th>
-                  <th className="px-4 py-3">Cargo</th>
-                  <th className="px-4 py-3">Escopo</th>
-                  <th className="px-4 py-3">Nível Operacional</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E2E7E2] dark:divide-[#223125]">
-                {users
-                  .filter(
-                    (u) =>
-                      u.active &&
-                      (u.role === 'socio' ||
-                        u.role === 'diretor' ||
-                        u.fullAccessEnabled ||
-                        u.allStores ||
-                        (u.allowedStoreIds || []).includes(opsStoreId)),
-                  )
-                  .map((u) => (
-                    <tr key={u.uid}>
-                      <td className="px-4 py-3 font-medium">{u.name}</td>
-                      <td className="px-4 py-3 font-mono text-slate-500">{u.email}</td>
-                      <td className="px-4 py-3">{ROLE_LABELS[u.role]}</td>
-                      <td className="px-4 py-3 text-slate-500">
-                        {u.allStores || u.role === 'socio' || u.role === 'diretor'
-                          ? 'Todas as Lojas'
-                          : 'Unidade Específica'}
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-[#193920] dark:text-emerald-400">
-                        {u.role === 'socio' || u.role === 'diretor' || u.fullAccessEnabled
-                          ? 'Acesso Total'
-                          : u.modulePermissions?.store_ops || 'view'}
-                      </td>
-                    </tr>
-                  ))}
-                {users.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
-                      Lista completa da rede disponível na aba Administração (ou usuário atual: {currentUser.name}).
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
 
       {/* ===================== MODALS ===================== */}
       {showTaskModal && (

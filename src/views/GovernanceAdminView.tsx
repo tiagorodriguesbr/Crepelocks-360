@@ -1,13 +1,15 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Building2,
+  Check,
   CheckCircle2,
-  Database,
+  Copy,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FileUp,
-  History,
+  KeyRound,
   Pencil,
   Plus,
   RefreshCw,
@@ -17,10 +19,18 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import firestoreRulesText from '../../firestore.rules?raw';
+import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  createAuthUserWithSecondaryApp,
+  getAuthErrorMessage,
+  getFirestoreErrorMessage,
+  sendPasswordReset,
+} from '../lib/firebase';
 import { downloadUnifiedBackupJson } from '../lib/exportService';
 import {
   emailToInviteId,
-  isBootstrappedAdminEmail,
+  isBootstrappedAdminUser,
   normalizeEmail,
 } from '../lib/rbac';
 import {
@@ -33,9 +43,11 @@ import {
 import {
   commitInspectedBackup,
   downloadUnifiedTemplateExcel,
+  getLegacySignedInEmail,
   inspectBackupFile,
   LEGACY_FIREBASE_SOURCES,
   migrateFromLegacySource,
+  signInLegacySourceWithGoogle,
   type BackupCollectionName,
   type BackupInspectionPreview,
   type MigrationReport,
@@ -79,22 +91,31 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
   currentUser,
   snapshot,
   activeSubTab,
-  onSubTabChange,
   onOpenStoreModal,
 }) => {
   const [tab, setTab] = useState<AdminTab>(activeSubTab || 'users');
   React.useEffect(() => {
     if (activeSubTab && activeSubTab !== tab) setTab(activeSubTab);
   }, [activeSubTab, tab]);
-  const selectTab = (next: AdminTab) => {
-    setTab(next);
-    onSubTabChange?.(next);
-  };
 
   // User/Invite Editor
   const [showUserModal, setShowUserModal] = useState(false);
+  const [editingUserRow, setEditingUserRow] = useState<{
+    email: string;
+    uid?: string;
+  } | null>(null);
   const [uEmail, setUEmail] = useState('');
   const [uName, setUName] = useState('');
+  const [uPassword, setUPassword] = useState('');
+  const [uShowPassword, setUShowPassword] = useState(false);
+  const [uCreatePasswordLogin, setUCreatePasswordLogin] = useState(true);
+  const [uSaving, setUSaving] = useState(false);
+  const [uModalError, setUModalError] = useState<string | null>(null);
+  const [userFeedbackMsg, setUserFeedbackMsg] = useState<{
+    type: 'success' | 'warning';
+    text: string;
+  } | null>(null);
+  const [resettingEmail, setResettingEmail] = useState<string | null>(null);
   const [uRole, setURole] = useState<UserRole>('franqueado');
   const [uActive, setUActive] = useState(true);
   const [uFullAccess, setUFullAccess] = useState(false);
@@ -131,7 +152,35 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
     {},
   );
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [copiedRules, setCopiedRules] = useState(false);
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
+
+  const currentHostname =
+    typeof window !== 'undefined' ? window.location.hostname : '';
+
+  const handleCopyRules = async () => {
+    try {
+      await navigator.clipboard.writeText(firestoreRulesText);
+      setCopiedRules(true);
+      setTimeout(() => setCopiedRules(false), 3000);
+    } catch {
+      setImportErrorMsg(
+        'Não foi possível copiar automaticamente. Abra o arquivo firestore.rules na raiz do projeto.',
+      );
+    }
+  };
+
+  const handleCopyDomain = async () => {
+    if (!currentHostname) return;
+    try {
+      await navigator.clipboard.writeText(currentHostname);
+      setCopiedDomain(true);
+      setTimeout(() => setCopiedDomain(false), 3000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const combinedUsersList = useMemo(() => {
     const byEmail = new Map<
@@ -186,8 +235,13 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
   }, [users, invites]);
 
   const openNewUser = () => {
+    setEditingUserRow(null);
     setUEmail('');
     setUName('');
+    setUPassword('');
+    setUShowPassword(false);
+    setUCreatePasswordLogin(true);
+    setUModalError(null);
     setURole('franqueado');
     setUActive(true);
     setUFullAccess(false);
@@ -198,8 +252,13 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
   };
 
   const openEditUser = (row: (typeof combinedUsersList)[number]) => {
+    setEditingUserRow({ email: row.email, uid: row.uid });
     setUEmail(row.email);
     setUName(row.name);
+    setUPassword('');
+    setUShowPassword(false);
+    setUCreatePasswordLogin(!row.uid);
+    setUModalError(null);
     setURole(row.role);
     setUActive(row.active);
     setUFullAccess(row.fullAccessEnabled);
@@ -209,19 +268,59 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
     setShowUserModal(true);
   };
 
+  const handleSendPasswordReset = async (targetEmail: string) => {
+    const cleanEmail = normalizeEmail(targetEmail);
+    if (!cleanEmail) return;
+    setResettingEmail(cleanEmail);
+    setUModalError(null);
+    try {
+      await sendPasswordReset(cleanEmail);
+      setUserFeedbackMsg({
+        type: 'success',
+        text: `Link de redefinição de senha enviado para ${cleanEmail}.`,
+      });
+    } catch (err) {
+      const msg = getAuthErrorMessage(err);
+      if (showUserModal) setUModalError(msg);
+      else setUserFeedbackMsg({ type: 'warning', text: msg });
+    } finally {
+      setResettingEmail(null);
+    }
+  };
+
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
     const email = normalizeEmail(uEmail);
-    const isPartnerOrDirector = uRole === 'socio' || uRole === 'diretor';
-    const effectiveFull = isPartnerOrDirector ? true : uFullAccess;
+    const shouldProvisionPassword =
+      !editingUserRow?.uid && uCreatePasswordLogin;
+
+    if (shouldProvisionPassword && uPassword.length < 6) {
+      setUModalError('A senha de acesso deve ter pelo menos 6 caracteres.');
+      return;
+    }
+
+    setUSaving(true);
+    setUModalError(null);
+
+    const isEditingRoot = isBootstrappedAdminUser(email, editingUserRow?.uid);
+    const effectiveRole = isEditingRoot
+      ? uRole === 'diretor'
+        ? 'diretor'
+        : 'socio'
+      : uRole;
+    const isPartnerOrDirector =
+      effectiveRole === 'socio' || effectiveRole === 'diretor';
+    const effectiveFull = isEditingRoot || isPartnerOrDirector ? true : uFullAccess;
+    const effectiveActive = isEditingRoot ? true : uActive;
     const now = new Date().toISOString();
+    const displayName = uName.trim() || email.split('@')[0];
 
     const invite: UserInvite = {
       id: emailToInviteId(email),
       email,
-      name: uName.trim() || email.split('@')[0],
-      role: uRole,
-      active: uActive,
+      name: displayName,
+      role: effectiveRole,
+      active: effectiveActive,
       fullAccessEnabled: effectiveFull,
       allStores: effectiveFull ? true : uAllStores,
       allowedStoreIds: effectiveFull || uAllStores ? [] : uAllowedStores,
@@ -231,20 +330,74 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
       updatedBy: currentUser.email,
     };
 
-    await saveUserInviteAndSyncActiveUser(
-      invite,
-      users,
-      currentUser.email,
-      currentUser.name,
-    );
-    setShowUserModal(false);
+    try {
+      let createdUid: string | undefined;
+      let alreadyInAuth = false;
+
+      if (shouldProvisionPassword) {
+        try {
+          const res = await createAuthUserWithSecondaryApp(
+            email,
+            uPassword,
+            displayName,
+          );
+          createdUid = res.uid;
+        } catch (authErr) {
+          const code =
+            typeof authErr === 'object' && authErr !== null && 'code' in authErr
+              ? String((authErr as { code?: unknown }).code)
+              : '';
+          if (code === 'auth/email-already-in-use') {
+            alreadyInAuth = true;
+          } else {
+            setUModalError(getAuthErrorMessage(authErr));
+            return;
+          }
+        }
+      }
+
+      await saveUserInviteAndSyncActiveUser(
+        invite,
+        users,
+        currentUser.email,
+        currentUser.name,
+        createdUid || editingUserRow?.uid,
+      );
+
+      if (createdUid) {
+        setUserFeedbackMsg({
+          type: 'success',
+          text: `Usuário ${displayName} (${email}) criado com e-mail e senha definidos. Sua sessão de administrador foi mantida.`,
+        });
+      } else if (alreadyInAuth) {
+        setUserFeedbackMsg({
+          type: 'warning',
+          text: `Permissões de ${email} salvas! Este e-mail já possuía conta no Auth — use "Redefinir Senha" se o usuário precisar alterar a senha atual.`,
+        });
+      } else {
+        setUserFeedbackMsg({
+          type: 'success',
+          text: `Permissões de ${displayName} (${email}) atualizadas com sucesso.`,
+        });
+      }
+
+      setShowUserModal(false);
+    } catch (err) {
+      setUModalError(
+        err instanceof Error
+          ? getFirestoreErrorMessage(err)
+          : 'Falha ao salvar usuário.',
+      );
+    } finally {
+      setUSaving(false);
+    }
   };
 
   const handleQuickToggleUser = async (
     row: (typeof combinedUsersList)[number],
     field: 'active' | 'fullAccessEnabled',
   ) => {
-    if (isBootstrappedAdminEmail(row.email)) return;
+    if (isBootstrappedAdminUser(row.email, row.uid)) return;
     const now = new Date().toISOString();
     const nextActive = field === 'active' ? !row.active : row.active;
     const nextFull =
@@ -327,6 +480,42 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
       storeId: store.id,
     });
     setShowStoreModal(false);
+  };
+
+  const [legacyConnectedEmails, setLegacyConnectedEmails] = useState<
+    Record<string, string>
+  >({});
+
+  const handleConnectLegacyGoogle = async (
+    src: (typeof LEGACY_FIREBASE_SOURCES)[number],
+  ) => {
+    setMigratingId(`auth_${src.id}`);
+    try {
+      const res = await signInLegacySourceWithGoogle(src);
+      if (res.ok) {
+        if (res.email) {
+          setLegacyConnectedEmails((prev) => ({ ...prev, [src.id]: res.email! }));
+        }
+        const report = await migrateFromLegacySource(
+          src,
+          currentUser.email,
+          currentUser.name,
+        );
+        setMigrationReports((prev) => [report, ...prev]);
+      } else {
+        setMigrationReports((prev) => [
+          {
+            sourceLabel: src.label,
+            ok: false,
+            importedCounts: {},
+            error: res.error || 'Falha ao autenticar no projeto legado.',
+          },
+          ...prev,
+        ]);
+      }
+    } finally {
+      setMigratingId(null);
+    }
   };
 
   const handleRunLegacyMigration = async (
@@ -441,51 +630,8 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
             Administração, Lojas &amp; Migração
           </h2>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Controle instantâneo de acessos, cadastro de unidades e migração segura dos 4 bancos anteriores
+            Controle de acessos, cadastro de unidades e importador de backups
           </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#E2E7E2] bg-white p-1 dark:border-[#223125] dark:bg-[#121C14]">
-          <button
-            type="button"
-            onClick={() => selectTab('users')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
-              tab === 'users' ? 'bg-[#193920] text-white' : 'text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            Usuários &amp; Permissões
-          </button>
-          <button
-            type="button"
-            onClick={() => selectTab('stores')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
-              tab === 'stores' ? 'bg-[#193920] text-white' : 'text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <Building2 className="h-3.5 w-3.5" />
-            Lojas ({stores.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => selectTab('migration')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
-              tab === 'migration' ? 'bg-[#193920] text-white' : 'text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <Database className="h-3.5 w-3.5" />
-            Migração &amp; Backup
-          </button>
-          <button
-            type="button"
-            onClick={() => selectTab('audit')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
-              tab === 'audit' ? 'bg-[#193920] text-white' : 'text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <History className="h-3.5 w-3.5" />
-            Auditoria
-          </button>
         </div>
       </div>
 
@@ -511,6 +657,32 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
             </button>
           </div>
 
+          {userFeedbackMsg && (
+            <div
+              className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 text-xs ${
+                userFeedbackMsg.type === 'success'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                  : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                {userFeedbackMsg.type === 'success' ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                )}
+                <span>{userFeedbackMsg.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUserFeedbackMsg(null)}
+                className="opacity-70 hover:opacity-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
           <div className="overflow-hidden rounded-xl border border-[#E2E7E2] bg-white dark:border-[#223125] dark:bg-[#121C14]">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -526,7 +698,7 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-[#E2E7E2] dark:divide-[#223125]">
                   {combinedUsersList.map((row) => {
-                    const isRoot = isBootstrappedAdminEmail(row.email);
+                    const isRoot = isBootstrappedAdminUser(row.email, row.uid);
                     const isNativeFull =
                       row.role === 'socio' || row.role === 'diretor';
                     return (
@@ -537,6 +709,11 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
                           </p>
                           <p className="font-mono text-xs text-slate-500">
                             {row.email}
+                            {!row.uid && !isRoot && (
+                              <span className="ml-2 font-sans text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                · Aguardando 1º acesso / senha
+                              </span>
+                            )}
                           </p>
                         </td>
                         <td className="px-4 py-3 text-xs font-medium">
@@ -588,14 +765,30 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
                           </button>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => openEditUser(row)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#193920] hover:underline dark:text-emerald-400"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                            Permissões
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-3">
+                            {!isRoot && (
+                              <button
+                                type="button"
+                                disabled={resettingEmail === normalizeEmail(row.email)}
+                                onClick={() => handleSendPasswordReset(row.email)}
+                                title="Enviar e-mail de redefinição de senha"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#193920] hover:underline disabled:opacity-50 dark:text-slate-400 dark:hover:text-emerald-400"
+                              >
+                                <KeyRound className="h-3.5 w-3.5" />
+                                {resettingEmail === normalizeEmail(row.email)
+                                  ? 'Enviando...'
+                                  : 'Redefinir Senha'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEditUser(row)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#193920] hover:underline dark:text-emerald-400"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Permissões
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -702,6 +895,78 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
               <span>{importErrorMsg}</span>
             </div>
           )}
+
+          {/* GUIA DO NOVO PROJETO FIREBASE */}
+          <div className="rounded-xl border border-[#E2E7E2] bg-white p-6 dark:border-[#223125] dark:bg-[#121C14]">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold text-[#193920] dark:text-emerald-400">
+                  Projeto conectado · {firebaseConfig.projectId}
+                </p>
+                <h3 className="mt-1 font-display text-base font-bold">
+                  Checklist Rápido do Firebase Console ({firebaseConfig.projectId})
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Execute estes 3 passos uma única vez no console do novo projeto para liberar login, gravação e importação:
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyRules}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#122B18] whitespace-nowrap shrink-0"
+                >
+                  {copiedRules ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedRules ? 'Regras Copiadas!' : 'Copiar Regras (firestore.rules)'}
+                </button>
+                {currentHostname && (
+                  <button
+                    type="button"
+                    onClick={handleCopyDomain}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] px-3 py-2 text-xs font-medium hover:bg-[#F6F8F6] dark:border-[#223125] dark:hover:bg-[#0B120D] whitespace-nowrap shrink-0"
+                  >
+                    {copiedDomain ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedDomain ? 'Domínio Copiado!' : `Copiar Domínio (${currentHostname})`}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-3 text-xs text-slate-600 md:grid-cols-3 dark:text-slate-300">
+              <div className="rounded-lg border border-[#E2E7E2] p-3.5 dark:border-[#223125]">
+                <p className="font-semibold text-slate-900 dark:text-slate-100">
+                  01. Firestore Database
+                </p>
+                <p className="mt-1 leading-relaxed text-slate-500">
+                  Crie o banco padrão <span className="font-mono">(default)</span> e cole as regras copiadas acima na aba <strong>Regras (Rules)</strong>.
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E2E7E2] p-3.5 dark:border-[#223125]">
+                <p className="font-semibold text-slate-900 dark:text-slate-100">
+                  02. Authentication
+                </p>
+                <p className="mt-1 leading-relaxed text-slate-500">
+                  Em <strong>Sign-in method</strong>, ative os provedores <strong>Google</strong> e <strong>E-mail/senha</strong>.
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E2E7E2] p-3.5 dark:border-[#223125]">
+                <p className="font-semibold text-slate-900 dark:text-slate-100">
+                  03. Domínios &amp; Equipe
+                </p>
+                <p className="mt-1 leading-relaxed text-slate-500">
+                  Adicione o domínio de acesso em <strong>Authorized domains</strong>. Após importar o JSON, defina a senha dos usuários que não usam Google.
+                </p>
+              </div>
+            </div>
+          </div>
 
           {/* 1. IMPORTADOR INTERATIVO JSON & EXCEL */}
           <div className="rounded-xl border border-[#E2E7E2] bg-white p-6 dark:border-[#223125] dark:bg-[#121C14]">
@@ -1006,30 +1271,53 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
               3. Migração Direta dos Bancos Firebase Anteriores
             </h3>
             <p className="mt-1 text-xs text-slate-500">
-              Lê em modo somente leitura as coleções dos 4 sistemas legados e
-              grava sem duplicidade neste novo banco unificado.
+              Lê em modo somente leitura as coleções dos sistemas legados e
+              grava sem duplicidade neste novo banco unificado. Se o banco
+              anterior exigir login Google (<span className="font-mono">tiago.rodrigues2933@gmail.com</span>),
+              use <strong>Conectar Google &amp; Migrar</strong>.
             </p>
 
             <div className="mt-4 grid gap-3 md:grid-cols-2">
-              {LEGACY_FIREBASE_SOURCES.map((src) => (
-                <div
-                  key={src.id}
-                  className="flex items-center justify-between rounded-lg border border-[#E2E7E2] p-4 dark:border-[#223125]"
-                >
-                  <div className="pr-3">
-                    <p className="text-sm font-semibold">{src.label}</p>
-                    <p className="text-xs text-slate-500">{src.description}</p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={migratingId !== null}
-                    onClick={() => handleRunLegacyMigration(src)}
-                    className="rounded-lg bg-[#193920] px-3 py-2 text-xs font-semibold text-white hover:bg-[#122B18] disabled:opacity-50 whitespace-nowrap shrink-0"
+              {LEGACY_FIREBASE_SOURCES.map((src) => {
+                const connectedEmail =
+                  legacyConnectedEmails[src.id] || getLegacySignedInEmail(src);
+                return (
+                  <div
+                    key={src.id}
+                    className="flex flex-col justify-between gap-3 rounded-lg border border-[#E2E7E2] p-4 dark:border-[#223125]"
                   >
-                    {migratingId === src.id ? 'Migrando...' : 'Migrar Agora'}
-                  </button>
-                </div>
-              ))}
+                    <div>
+                      <p className="text-sm font-semibold">{src.label}</p>
+                      <p className="text-xs text-slate-500">{src.description}</p>
+                      {connectedEmail && (
+                        <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                          Google conectado: {connectedEmail}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={migratingId !== null}
+                        onClick={() => handleRunLegacyMigration(src)}
+                        className="rounded-lg bg-[#193920] px-3 py-2 text-xs font-semibold text-white hover:bg-[#122B18] disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        {migratingId === src.id ? 'Migrando...' : 'Migrar Agora'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={migratingId !== null}
+                        onClick={() => handleConnectLegacyGoogle(src)}
+                        className="rounded-lg border border-[#E2E7E2] px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-[#F6F8F6] disabled:opacity-50 dark:border-[#223125] dark:text-slate-200 dark:hover:bg-[#0B120D] whitespace-nowrap shrink-0"
+                      >
+                        {migratingId === `auth_${src.id}`
+                          ? 'Conectando...'
+                          : 'Conectar Google & Migrar'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             {migrationReports.length > 0 && (
@@ -1099,24 +1387,34 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-bold">
-                Configurar Usuário &amp; Permissões
+                {editingUserRow ? 'Editar Usuário & Permissões' : 'Cadastrar Usuário & Senha'}
               </h3>
               <button type="button" onClick={() => setShowUserModal(false)}>
                 <X className="h-5 w-5" />
               </button>
             </div>
 
+            {uModalError && (
+              <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{uModalError}</span>
+              </div>
+            )}
+
             <div className="mt-5 space-y-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-medium">E-mail Google</label>
+                  <label className="block text-xs font-medium">E-mail de Acesso</label>
                   <input
                     type="email"
                     required
+                    readOnly={Boolean(editingUserRow?.uid)}
                     value={uEmail}
                     onChange={(e) => setUEmail(e.target.value)}
                     placeholder="franqueado@crepelocks.com.br"
-                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 text-sm dark:border-[#223125] dark:bg-[#0B120D]"
+                    className={`mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 text-sm dark:border-[#223125] dark:bg-[#0B120D] ${
+                      editingUserRow?.uid ? 'cursor-not-allowed opacity-70' : ''
+                    }`}
                   />
                 </div>
                 <div>
@@ -1130,6 +1428,77 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
                   />
                 </div>
               </div>
+
+              {!editingUserRow?.uid ? (
+                <div className="rounded-xl border border-[#E2E7E2] bg-[#F6F8F6]/60 p-3.5 dark:border-[#223125] dark:bg-[#0B120D]/50">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <input
+                        type="checkbox"
+                        checked={uCreatePasswordLogin}
+                        onChange={(e) => setUCreatePasswordLogin(e.target.checked)}
+                      />
+                      Definir senha de acesso (login por E-mail e Senha)
+                    </label>
+                    <span className="text-[11px] text-slate-500">
+                      Também compatível com login Google
+                    </span>
+                  </div>
+
+                  {uCreatePasswordLogin && (
+                    <div className="mt-3">
+                      <label className="block text-xs font-medium">
+                        Senha Inicial (mínimo 6 caracteres)
+                      </label>
+                      <div className="relative mt-1">
+                        <input
+                          type={uShowPassword ? 'text' : 'password'}
+                          required={uCreatePasswordLogin}
+                          minLength={6}
+                          value={uPassword}
+                          onChange={(e) => setUPassword(e.target.value)}
+                          placeholder="Digite a senha para este usuário"
+                          className="w-full rounded-lg border border-[#E2E7E2] bg-white py-2 pl-3 pr-10 text-sm dark:border-[#223125] dark:bg-[#0B120D]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setUShowPassword((prev) => !prev)}
+                          aria-label={uShowPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                        >
+                          {uShowPassword ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E7E2] bg-[#F6F8F6]/60 p-3.5 text-xs dark:border-[#223125] dark:bg-[#0B120D]/50">
+                  <div>
+                    <p className="font-semibold text-slate-800 dark:text-slate-100">
+                      Conta de acesso já provisionada
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Para alterar a senha deste usuário com segurança, envie um link de redefinição para o e-mail cadastrado.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={resettingEmail === normalizeEmail(uEmail)}
+                    onClick={() => handleSendPasswordReset(uEmail)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] bg-white px-3 py-1.5 text-xs font-semibold text-[#193920] hover:bg-[#EBF3EC] disabled:opacity-50 dark:border-[#223125] dark:bg-[#121C14] dark:text-emerald-400"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    {resettingEmail === normalizeEmail(uEmail)
+                      ? 'Enviando...'
+                      : 'Enviar redefinição de senha'}
+                  </button>
+                </div>
+              )}
 
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
@@ -1263,9 +1632,10 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-[#193920] px-4 py-2 text-xs font-semibold text-white hover:bg-[#122B18]"
+                disabled={uSaving}
+                className="rounded-lg bg-[#193920] px-4 py-2 text-xs font-semibold text-white hover:bg-[#122B18] disabled:opacity-60"
               >
-                Salvar Usuário &amp; Permissões
+                {uSaving ? 'Salvando...' : 'Salvar Usuário & Permissões'}
               </button>
             </div>
           </form>

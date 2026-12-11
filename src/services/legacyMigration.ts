@@ -1,4 +1,5 @@
 import { getApps, initializeApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { collection, getDocs, getFirestore } from 'firebase/firestore';
 import * as XLSX from 'xlsx';
 import {
@@ -7,7 +8,10 @@ import {
   type UnifiedCollectionsSnapshot,
 } from '../lib/unifiedStore';
 import { DEFAULT_CMV_SETTINGS } from '../lib/seedCatalogs';
+import { emailToInviteId, normalizeEmail } from '../lib/rbac';
 import {
+  DEFAULT_FRANCHISEE_PERMISSIONS,
+  FULL_ADMIN_PERMISSIONS,
   type ChecklistTask,
   type CmvCategoryRecord,
   type CmvSettingsRecord,
@@ -17,13 +21,18 @@ import {
   type InvoiceRecord,
   type MarkupCardConfig,
   type MarkupCardKey,
+  type ModuleId,
+  type ModulePermissionMap,
   type MonthlySalesRecord,
   type PaymentMethod,
+  type PermissionLevel,
   type ProductRecipeRecord,
   type StockValuationItemRecord,
   type StorePayment,
   type StoreUnit,
   type SubRecipeRecord,
+  type UserInvite,
+  type UserRole,
 } from '../types/unified';
 
 export interface LegacySourceDescriptor {
@@ -32,7 +41,8 @@ export interface LegacySourceDescriptor {
     | 'gestao-crepelocks'
     | 'crepelocks-cmv'
     | 'notas-web'
-    | 'stockcrepelocks';
+    | 'stockcrepelocks'
+    | 'previous-aistudio';
   label: string;
   description: string;
   config: {
@@ -106,14 +116,71 @@ export const LEGACY_FIREBASE_SOURCES: LegacySourceDescriptor[] = [
       firestoreDatabaseId: '(default)',
     },
   },
+  {
+    id: 'previous-aistudio',
+    label: 'Ambiente Anterior AI Studio (coastal-plate-llxdt)',
+    description: 'Lê lojas, notas, vendas, precificação, operação e permissões do banco anterior.',
+    config: {
+      apiKey: 'AIzaSyB9_paKJxkhBTampuejiQ4TFP1YUpNXwCY',
+      authDomain: 'coastal-plate-llxdt.firebaseapp.com',
+      projectId: 'coastal-plate-llxdt',
+      appId: '1:792123727392:web:82a95b7c0c8ecf78e1a645',
+      firestoreDatabaseId: 'ai-studio-d29d64c8-fc58-4f0c-8982-ee3099432361',
+    },
+  },
 ];
 
-function getLegacyFirestore(source: LegacySourceDescriptor) {
+function getLegacyApp(source: LegacySourceDescriptor) {
   const appName = `legacy_${source.id}`;
   const existing = getApps().find((a) => a.name === appName);
-  const app = existing || initializeApp(source.config, appName);
+  return existing || initializeApp(source.config, appName);
+}
+
+function getLegacyFirestore(source: LegacySourceDescriptor) {
+  const app = getLegacyApp(source);
   const dbId = source.config.firestoreDatabaseId;
   return dbId && dbId !== '(default)' ? getFirestore(app, dbId) : getFirestore(app);
+}
+
+export async function signInLegacySourceWithGoogle(
+  source: LegacySourceDescriptor,
+): Promise<{ ok: boolean; email?: string; error?: string }> {
+  try {
+    const legacyAuth = getAuth(getLegacyApp(source));
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(legacyAuth, provider);
+    return { ok: true, email: cred.user.email || undefined };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/unauthorized-domain') {
+      return {
+        ok: false,
+        error: `O domínio atual não está autorizado no Firebase Auth do projeto "${source.config.projectId}". Exporte o backup JSON/Excel diretamente pelo site antigo e importe na seção 1 acima.`,
+      };
+    }
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível conectar via Google no projeto legado.',
+    };
+  }
+}
+
+export function getLegacySignedInEmail(source: LegacySourceDescriptor): string | null {
+  try {
+    const appName = `legacy_${source.id}`;
+    const existing = getApps().find((a) => a.name === appName);
+    if (!existing) return null;
+    return getAuth(existing).currentUser?.email || null;
+  } catch {
+    return null;
+  }
 }
 
 export interface MigrationReport {
@@ -136,7 +203,8 @@ export type BackupCollectionName =
   | 'payments'
   | 'inventory_periods'
   | 'inventory_items'
-  | 'stock_valuations';
+  | 'stock_valuations'
+  | 'user_invites';
 
 export interface BackupCollectionPreview {
   collection: BackupCollectionName;
@@ -181,6 +249,7 @@ const COLLECTION_META: Record<
   inventory_periods: { label: 'Períodos de Inventário', storeScoped: true, prefix: 'per' },
   inventory_items: { label: 'Itens de Inventário', storeScoped: true, prefix: 'inv_item' },
   stock_valuations: { label: 'Valoração de Estoque', storeScoped: true, prefix: 'val' },
+  user_invites: { label: 'Usuários & Permissões', storeScoped: false, prefix: 'usr' },
 };
 
 const slugId = (raw: string, fallbackPrefix: string) => {
@@ -884,6 +953,127 @@ function normalizeStockValuationDoc(
   });
 }
 
+function parsePermLevel(raw: unknown, fallback: PermissionLevel): PermissionLevel {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'admin' || s === 'total' || s === 'total no módulo') return 'admin';
+  if (s === 'edit' || s === 'editar') return 'edit';
+  if (s === 'view' || s === 'visualizar') return 'view';
+  if (s === 'none' || s === 'oculto') return 'none';
+  return fallback;
+}
+
+function normalizeUserInviteDoc(
+  raw: Record<string, unknown>,
+  knownStores: StoreUnit[],
+  actorEmail: string,
+  now: string,
+): ({ id: string } & Record<string, unknown>) | null {
+  const email = normalizeEmail(
+    String(raw.email || raw.Email || raw['E-mail'] || raw.userEmail || ''),
+  );
+  if (!email || !email.includes('@') || email.length < 3 || email.length > 200) {
+    return null;
+  }
+
+  const rawRole = String(raw.role || raw.Cargo || raw.cargo || 'franqueado')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const role: UserRole =
+    rawRole.includes('socio')
+      ? 'socio'
+      : rawRole.includes('diretor')
+        ? 'diretor'
+        : rawRole.includes('gerent')
+          ? 'gerente'
+          : rawRole.includes('operad')
+            ? 'operador'
+            : 'franqueado';
+
+  const isNativeFull = role === 'socio' || role === 'diretor';
+  const active =
+    raw.active !== undefined
+      ? parseBool(raw.active, true)
+      : raw.Ativo !== undefined
+        ? parseBool(raw.Ativo, true)
+        : true;
+  const fullAccessEnabled = isNativeFull
+    ? true
+    : parseBool(raw.fullAccessEnabled ?? raw.AcessoTotal, false);
+  const allStores = fullAccessEnabled
+    ? true
+    : parseBool(raw.allStores ?? raw.TodasLojas, false);
+
+  let allowedStoreIds: string[] = [];
+  if (!allStores) {
+    const rawList = raw.allowedStoreIds ?? raw.Lojas ?? raw.lojas;
+    if (Array.isArray(rawList)) {
+      allowedStoreIds = rawList
+        .map((s) => resolveStoreIdHint(s, knownStores, String(s)))
+        .filter(Boolean);
+    } else if (typeof rawList === 'string' && rawList.trim()) {
+      const trimmed = rawList.trim();
+      const parsedArr = trimmed.startsWith('[') ? safeParseJsonArray(trimmed) : trimmed.split(/[,;]+/);
+      allowedStoreIds = parsedArr
+        .map((s) => resolveStoreIdHint(s, knownStores, String(s)))
+        .filter(Boolean);
+    }
+    allowedStoreIds = Array.from(new Set(allowedStoreIds)).slice(0, 100);
+  }
+
+  const rawPerms = safeParseJsonObject(raw.modulePermissions) as
+    | Partial<ModulePermissionMap>
+    | undefined;
+  const basePerms = fullAccessEnabled
+    ? FULL_ADMIN_PERMISSIONS
+    : DEFAULT_FRANCHISEE_PERMISSIONS;
+  const modulePermissions: ModulePermissionMap = fullAccessEnabled
+    ? { ...FULL_ADMIN_PERMISSIONS }
+    : {
+        executive: parsePermLevel(
+          rawPerms?.executive ?? raw.Perm_Gestao,
+          basePerms.executive,
+        ),
+        invoices: parsePermLevel(
+          rawPerms?.invoices ?? raw.Perm_Contas,
+          basePerms.invoices,
+        ),
+        store_ops: parsePermLevel(
+          rawPerms?.store_ops ?? raw.Perm_Operacao,
+          basePerms.store_ops,
+        ),
+        cmv: parsePermLevel(
+          rawPerms?.cmv ?? raw.Perm_Precificacao,
+          basePerms.cmv,
+        ),
+        governance: parsePermLevel(
+          rawPerms?.governance ?? raw.Perm_Admin,
+          basePerms.governance,
+        ),
+      };
+
+  const id = emailToInviteId(email);
+  const name = String(raw.name || raw.Nome || email.split('@')[0])
+    .trim()
+    .slice(0, 120) || email.split('@')[0];
+
+  return stripUndefined({
+    id,
+    email,
+    name,
+    role,
+    active,
+    fullAccessEnabled,
+    allStores,
+    allowedStoreIds,
+    modulePermissions,
+    createdAt: String(raw.createdAt || now).slice(0, 64),
+    updatedAt: now.slice(0, 64),
+    updatedBy: String(raw.updatedBy || actorEmail).slice(0, 200),
+  });
+}
+
 function getExistingIdSet(
   snapshot: UnifiedCollectionsSnapshot,
   col: BackupCollectionName,
@@ -915,6 +1105,11 @@ function getExistingIdSet(
       return new Set(snapshot.inventoryItems.map((x) => x.id));
     case 'stock_valuations':
       return new Set(snapshot.stockValuations.map((x) => x.id));
+    case 'user_invites':
+      return new Set([
+        ...snapshot.invites.map((x) => x.id),
+        ...snapshot.users.map((u) => emailToInviteId(u.email)),
+      ]);
   }
 }
 
@@ -927,6 +1122,9 @@ function detectSheetCollection(
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
 
+  if (sn.includes('usuar') || sn.includes('permiss') || sn.includes('invite') || sn === 'users') {
+    return 'user_invites';
+  }
   if (sn.includes('loja') || sn === 'stores' || sn === 'unidades') return 'stores';
   if (sn.includes('nota') || sn.includes('bolet') || sn.includes('fiscal') || sn === 'invoices') {
     return 'invoices';
@@ -955,6 +1153,9 @@ function detectSheetCollection(
     ),
   );
 
+  if (cols.has('email') && (cols.has('cargo') || cols.has('role') || cols.has('modulepermissions') || cols.has('perm_gestao'))) {
+    return 'user_invites';
+  }
   if (cols.has('fornecedor') || cols.has('suppliername') || cols.has('vencimento') || cols.has('codigobarras')) {
     return cols.has('pagador') || cols.has('payer') || cols.has('paymentmethod')
       ? 'payments'
@@ -1090,6 +1291,10 @@ export async function inspectBackupFile(
       mapKey('stock_valuations', 'stock_valuations');
       mapKey('stock_valuation_items', 'stock_valuations');
       mapKey('stockValuation', 'stock_valuations');
+      mapKey('invites', 'user_invites');
+      mapKey('user_invites', 'user_invites');
+      mapKey('userInvites', 'user_invites');
+      mapKey('users', 'user_invites');
     }
   }
 
@@ -1109,6 +1314,7 @@ export async function inspectBackupFile(
 
   const collectionsOrder: BackupCollectionName[] = [
     'stores',
+    'user_invites',
     'cmv_settings',
     'cmv_categories',
     'ingredients',
@@ -1137,6 +1343,9 @@ export async function inspectBackupFile(
       rawArr.forEach((row, idx) => {
         let item: ({ id: string } & Record<string, unknown>) | null = null;
         switch (colName) {
+          case 'user_invites':
+            item = normalizeUserInviteDoc(row, combinedStoresForLookup, actorEmail, now);
+            break;
           case 'invoices':
             item = normalizeInvoiceDoc(row, idx, combinedStoresForLookup, actorEmail, now);
             break;
@@ -1342,6 +1551,12 @@ export function downloadUnifiedTemplateExcel() {
         { Loja: 'urca', DataReferencia: today, Nome: 'Nutella Balde 3kg', Categoria: 'Doces', Unidade: 'kg', CustoUnitario: 64.0, QtdEstoque: 6 },
       ],
     },
+    {
+      name: 'Usuarios',
+      rows: [
+        { Email: 'gerente@crepelocks.com.br', Nome: 'Gerente Exemplo', Cargo: 'gerente', Ativo: true, AcessoTotal: false, TodasLojas: false, Lojas: 'urca', Perm_Gestao: 'view', Perm_Contas: 'edit', Perm_Operacao: 'edit', Perm_Precificacao: 'view', Perm_Admin: 'none' },
+      ],
+    },
   ];
 
   for (const s of sheets) {
@@ -1362,7 +1577,34 @@ export async function migrateFromLegacySource(
   try {
     const legacyDb = getLegacyFirestore(source);
 
-    if (source.id === 'notas-web' || source.id === 'stockcrepelocks') {
+    if (source.id === 'previous-aistudio') {
+      const copyCols: BackupCollectionName[] = [
+        'stores',
+        'user_invites',
+        'cmv_settings',
+        'cmv_categories',
+        'ingredients',
+        'subrecipes',
+        'products',
+        'invoices',
+        'monthly_sales',
+        'tasks',
+        'payments',
+        'inventory_periods',
+        'inventory_items',
+        'stock_valuations',
+      ];
+      for (const colName of copyCols) {
+        const snap = await getDocs(collection(legacyDb, colName));
+        if (!snap.empty) {
+          const docs = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Record<string, unknown>),
+          }));
+          importedCounts[colName] = await commitBatchDocs(colName, docs);
+        }
+      }
+    } else if (source.id === 'notas-web' || source.id === 'stockcrepelocks') {
       const storesSnap = await getDocs(collection(legacyDb, 'stores'));
       if (!storesSnap.empty) {
         const stores: StoreUnit[] = storesSnap.docs.map((d) => {
@@ -1492,7 +1734,33 @@ export async function migrateFromLegacySource(
             packagingItems: Array.isArray(x.packagingItems) ? x.packagingItems : [],
             storePrice: Number(x.storePrice || 0),
             ifoodPrice: Number(x.ifoodPrice || 0),
+            expressPrice:
+              x.expressPrice !== undefined ? Number(x.expressPrice) : undefined,
             targetMarkup: Number(x.targetMarkup || 4.17),
+            storeMarkupKey: x.storeMarkupKey as ProductRecipeRecord['storeMarkupKey'],
+            deliveryMarkupKey: x.deliveryMarkupKey as ProductRecipeRecord['deliveryMarkupKey'],
+            storeMarkupConfirmed:
+              typeof x.storeMarkupConfirmed === 'boolean'
+                ? x.storeMarkupConfirmed
+                : undefined,
+            deliveryMarkupConfirmed:
+              typeof x.deliveryMarkupConfirmed === 'boolean'
+                ? x.deliveryMarkupConfirmed
+                : undefined,
+            promoDiscountPct:
+              x.promoDiscountPct !== undefined ? Number(x.promoDiscountPct) : undefined,
+            comboDiscountType: x.comboDiscountType as ProductRecipeRecord['comboDiscountType'],
+            comboDiscountValue:
+              x.comboDiscountValue !== undefined ? Number(x.comboDiscountValue) : undefined,
+            skipDefaultPackaging:
+              typeof x.skipDefaultPackaging === 'boolean'
+                ? x.skipDefaultPackaging
+                : undefined,
+            notes: x.notes ? String(x.notes) : undefined,
+            storeOverrides:
+              x.storeOverrides && typeof x.storeOverrides === 'object'
+                ? (x.storeOverrides as ProductRecipeRecord['storeOverrides'])
+                : undefined,
             updatedAt: now,
           })) as ProductRecipeRecord[];
           importedCounts.products = await commitBatchDocs(

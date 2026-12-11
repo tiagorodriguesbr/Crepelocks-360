@@ -16,19 +16,14 @@ import {
 } from 'recharts';
 import * as XLSX from 'xlsx';
 import {
-  BarChart3,
   Building2,
   Download,
   FileSpreadsheet,
-  History,
-  LineChart as LineChartIcon,
   Plus,
   RotateCcw,
   Save,
   Search,
   Sparkles,
-  Table2,
-  TrendingUp,
   Upload,
   X,
 } from 'lucide-react';
@@ -59,6 +54,8 @@ export type ExecSubTab =
 interface ExecutiveNetworkViewProps {
   stores: StoreUnit[];
   selectedStoreId: string;
+  activeUnitPerfStoreId?: string;
+  onUnitPerfStoreChange?: (storeId: string) => void;
   monthlySales: MonthlySalesRecord[];
   ingredients: IngredientRecord[];
   cmvCategories: CmvCategoryRecord[];
@@ -82,25 +79,20 @@ const LINE_COLORS = ['#193920', '#2563EB', '#D97706', '#7C3AED', '#DC2626'];
 export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   stores,
   selectedStoreId,
+  activeUnitPerfStoreId = 'all',
+  onUnitPerfStoreChange,
   monthlySales,
   ingredients,
   cmvCategories,
   auditLogs = [],
   currentUser,
   canEdit,
-  isFullAdmin = false,
   activeSubTab,
-  onSubTabChange,
-  onOpenStoreModal,
 }) => {
   const [subTab, setSubTab] = useState<ExecSubTab>(activeSubTab || 'revenue');
   useEffect(() => {
     if (activeSubTab && activeSubTab !== subTab) setSubTab(activeSubTab);
   }, [activeSubTab, subTab]);
-  const selectSubTab = (next: ExecSubTab) => {
-    setSubTab(next);
-    onSubTabChange?.(next);
-  };
 
   // Revenue Filters
   const [revSubTab, setRevSubTab] = useState<RevSubTab>('dynamic');
@@ -188,9 +180,12 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   const [logSearch, setLogSearch] = useState('');
   const [logActionFilter, setLogActionFilter] = useState('all');
 
+  const effectiveStoreScopeId =
+    subTab === 'unit_performance' ? activeUnitPerfStoreId || 'all' : selectedStoreId;
+
   const visibleStores = useMemo(() => {
     return stores
-      .filter((s) => selectedStoreId === 'all' || s.id === selectedStoreId)
+      .filter((s) => effectiveStoreScopeId === 'all' || s.id === effectiveStoreScopeId)
       .filter((s) => s.revenueIncluded !== false)
       .filter((s) => classFilter === 'all' || s.type === classFilter)
       .filter((s) =>
@@ -203,7 +198,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
       .filter((s) =>
         selectedPillStoreIds.length === 0 || selectedPillStoreIds.includes(s.id),
       );
-  }, [stores, selectedStoreId, classFilter, statusFilter, selectedPillStoreIds]);
+  }, [stores, effectiveStoreScopeId, classFilter, statusFilter, selectedPillStoreIds]);
 
   const visibleStoreIds = useMemo(
     () => new Set(visibleStores.map((s) => s.id)),
@@ -1116,7 +1111,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Header + Quick SubTab Strip */}
+      {/* Clean Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
@@ -1125,61 +1120,6 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Faturamento multicanal, desempenho por unidade, planilha de custos e auditoria
           </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {isFullAdmin && onOpenStoreModal && (
-            <>
-              <button
-                type="button"
-                onClick={() => onOpenStoreModal()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#193920]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#193920] whitespace-nowrap shrink-0 hover:bg-[#EBF3EC] dark:border-emerald-800 dark:bg-[#121C14] dark:text-emerald-300"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Nova Loja
-              </button>
-              {selectedStoreId !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const st = stores.find((s) => s.id === selectedStoreId);
-                    if (st) onOpenStoreModal(st);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap shrink-0 hover:bg-slate-50 dark:border-[#223125] dark:bg-[#121C14] dark:text-slate-200"
-                >
-                  <Building2 className="h-3.5 w-3.5" />
-                  Editar Loja
-                </button>
-              )}
-            </>
-          )}
-
-          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#E2E7E2] bg-white p-1 dark:border-[#223125] dark:bg-[#121C14]">
-            {(
-              [
-                ['revenue', 'Faturamento & Canais', BarChart3],
-                ['unit_performance', 'Desempenho por Unidade', Building2],
-                ['overview', 'Visão Geral', TrendingUp],
-                ['quotes', 'Planilha de Custos', Table2],
-                ['cost_charts', 'Gráficos de Custos', LineChartIcon],
-                ['activity_logs', 'Logs de Atividade', History],
-              ] as const
-            ).map(([id, label, Icon]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => selectSubTab(id)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition ${
-                  subTab === id
-                    ? 'bg-[#193920] text-white'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {label}
-              </button>
-            ))}
-          </div>
         </div>
       </div>
 
@@ -2189,45 +2129,97 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
         </div>
       )}
 
-      {/* ===================== TAB: DESEMPENHO CONSOLIDADO POR UNIDADE ===================== */}
+      {/* ===================== TAB: DESEMPENHO CONSOLIDADO / POR UNIDADE ===================== */}
       {subTab === 'unit_performance' && (() => {
+        const isSingleUnit = activeUnitPerfStoreId !== 'all';
+        const focusedStoreMeta = isSingleUnit
+          ? stores.find((s) => s.id === activeUnitPerfStoreId)
+          : undefined;
+        const focusedRow = isSingleUnit
+          ? storeBreakdown.find((r) => r.id === activeUnitPerfStoreId)
+          : undefined;
+
         const sumIfood = storeBreakdown.reduce((s, r) => s + r.ifood, 0);
         const sumPedIfood = storeBreakdown.reduce((s, r) => s + r.ordersIfood, 0);
         const sumLoja = storeBreakdown.reduce((s, r) => s + r.loja, 0);
         const sumPedLoja = storeBreakdown.reduce((s, r) => s + r.ordersLoja, 0);
         const sumTotal = sumIfood + sumLoja;
         const sumPedTotal = sumPedIfood + sumPedLoja;
+
+        // Network total for single-unit share calculation
+        const includedNetworkIds = new Set(
+          stores.filter((s) => s.revenueIncluded !== false).map((s) => s.id),
+        );
+        const networkPeriodTotal = monthlySales
+          .filter((m) => {
+            if (!includedNetworkIds.has(m.storeId)) return false;
+            const y = Number(m.month.slice(0, 4));
+            const mo = Number(m.month.slice(5, 7));
+            if (selectedYears.length > 0 && !selectedYears.includes(y)) return false;
+            if (selectedMonths.length > 0 && !selectedMonths.includes(mo)) return false;
+            return true;
+          })
+          .reduce((acc, m) => acc + (m.storeSales || 0) + (m.ifoodSales || 0), 0);
+
+        const singleUnitMonths = isSingleUnit
+          ? [...monthlySeries].sort((a, b) => a.yearMonth.localeCompare(b.yearMonth))
+          : [];
+
         return (
           <div className="space-y-5">
             {/* Filters & Export Bar */}
             <div className="space-y-3 rounded-xl border border-[#E2E7E2] bg-white p-4 dark:border-[#223125] dark:bg-[#121C14]">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={classFilter}
-                    onChange={(e) => setClassFilter(e.target.value as 'all' | StoreType)}
-                    className="rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1.5 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
-                  >
-                    <option value="all">Classificação: Todas</option>
-                    <option value="matriz">Matriz</option>
-                    <option value="filial">Filial Própria</option>
-                    <option value="franquia">Franquia</option>
-                  </select>
-                  <select
-                    value={statusFilter}
-                    onChange={(e) =>
-                      setStatusFilter(e.target.value as 'all' | 'active' | 'inactive')
-                    }
-                    className="rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1.5 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
-                  >
-                    <option value="all">Status: Todas</option>
-                    <option value="active">Somente Ativas</option>
-                    <option value="inactive">Encerradas</option>
-                  </select>
-                </div>
+                {isSingleUnit && focusedStoreMeta ? (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                      {focusedStoreMeta.name}
+                    </h3>
+                    <span className="text-xs font-medium text-slate-500">
+                      {focusedStoreMeta.type === 'matriz'
+                        ? 'Matriz'
+                        : focusedStoreMeta.type === 'filial'
+                          ? 'Filial Própria'
+                          : 'Franquia'}
+                    </span>
+                    <span
+                      className={`text-xs font-semibold ${
+                        focusedStoreMeta.active
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      · {focusedStoreMeta.active ? 'Ativa' : 'Encerrada'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={classFilter}
+                      onChange={(e) => setClassFilter(e.target.value as 'all' | StoreType)}
+                      className="rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1.5 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
+                    >
+                      <option value="all">Classificação: Todas</option>
+                      <option value="matriz">Matriz</option>
+                      <option value="filial">Filial Própria</option>
+                      <option value="franquia">Franquia</option>
+                    </select>
+                    <select
+                      value={statusFilter}
+                      onChange={(e) =>
+                        setStatusFilter(e.target.value as 'all' | 'active' | 'inactive')
+                      }
+                      className="rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1.5 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
+                    >
+                      <option value="all">Status: Todas</option>
+                      <option value="active">Somente Ativas</option>
+                      <option value="inactive">Encerradas</option>
+                    </select>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {canEdit && (
+                  {!isSingleUnit && canEdit && (
                     <button
                       type="button"
                       onClick={() => setShowRevStoresModal(true)}
@@ -2240,32 +2232,50 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      exportRowsToExcel(
-                        'Desempenho por Unidade',
-                        'crepelocks-360-desempenho-unidades',
-                        storeBreakdown.map((r) => ({
-                          Loja: r.name,
-                          Classificacao:
-                            r.type === 'matriz'
-                              ? 'Matriz'
-                              : r.type === 'filial'
-                                ? 'Filial Própria'
-                                : 'Franquia',
-                          Status: r.active
-                            ? 'Ativa'
-                            : `Encerrada${r.closedYear ? ` (${r.closedYear})` : ''}`,
-                          'Fat. iFood (R$)': r.ifood,
-                          'Ped. iFood': r.ordersIfood,
-                          'TM iFood (R$)': Number(r.tmIfood.toFixed(2)),
-                          'Fat. Loja (R$)': r.loja,
-                          'Ped. Loja': r.ordersLoja,
-                          'TM Loja (R$)': Number(r.tmLoja.toFixed(2)),
-                          'Fat. Geral (R$)': r.total,
-                          Pedidos: r.totalOrders,
-                          'TM Geral (R$)': Number(r.tmGeral.toFixed(2)),
-                          '% Rede': Number(r.shareTotalPct.toFixed(1)),
-                        })),
-                      )
+                      isSingleUnit && focusedStoreMeta
+                        ? exportRowsToExcel(
+                            `Desempenho ${focusedStoreMeta.name}`,
+                            `crepelocks-360-${focusedStoreMeta.id}`,
+                            singleUnitMonths.map((m) => ({
+                              MesAno: m.yearMonth,
+                              'Fat. iFood (R$)': m.ifood,
+                              'Ped. iFood': m.ifoodOrders,
+                              'TM iFood (R$)':
+                                m.ifoodOrders > 0 ? Number((m.ifood / m.ifoodOrders).toFixed(2)) : 0,
+                              'Fat. Loja (R$)': m.loja,
+                              'Ped. Loja': m.storeOrders,
+                              'TM Loja (R$)':
+                                m.storeOrders > 0 ? Number((m.loja / m.storeOrders).toFixed(2)) : 0,
+                              'Fat. Total (R$)': m.total,
+                              Pedidos: m.ifoodOrders + m.storeOrders,
+                            })),
+                          )
+                        : exportRowsToExcel(
+                            'Desempenho por Unidade',
+                            'crepelocks-360-desempenho-unidades',
+                            storeBreakdown.map((r) => ({
+                              Loja: r.name,
+                              Classificacao:
+                                r.type === 'matriz'
+                                  ? 'Matriz'
+                                  : r.type === 'filial'
+                                    ? 'Filial Própria'
+                                    : 'Franquia',
+                              Status: r.active
+                                ? 'Ativa'
+                                : `Encerrada${r.closedYear ? ` (${r.closedYear})` : ''}`,
+                              'Fat. iFood (R$)': r.ifood,
+                              'Ped. iFood': r.ordersIfood,
+                              'TM iFood (R$)': Number(r.tmIfood.toFixed(2)),
+                              'Fat. Loja (R$)': r.loja,
+                              'Ped. Loja': r.ordersLoja,
+                              'TM Loja (R$)': Number(r.tmLoja.toFixed(2)),
+                              'Fat. Geral (R$)': r.total,
+                              Pedidos: r.totalOrders,
+                              'TM Geral (R$)': Number(r.tmGeral.toFixed(2)),
+                              '% Rede': Number(r.shareTotalPct.toFixed(1)),
+                            })),
+                          )
                     }
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] bg-white px-3 py-1.5 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
                   >
@@ -2275,23 +2285,41 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      exportTableToPdf(
-                        'Desempenho Comparativo por Loja',
-                        `Rede: ${formatBRL(sumTotal)} | Pedidos: ${sumPedTotal.toLocaleString('pt-BR')}`,
-                        ['Loja', 'Tipo', 'Status', 'Fat. iFood', 'Fat. Loja', 'Fat. Geral', 'Pedidos', 'TM', '% Rede'],
-                        storeBreakdown.map((r) => [
-                          r.name,
-                          r.type === 'matriz' ? 'Matriz' : r.type === 'filial' ? 'Filial Própria' : 'Franquia',
-                          r.active ? 'Ativa' : `Encerrada${r.closedYear ? ` (${r.closedYear})` : ''}`,
-                          formatBRL(r.ifood),
-                          formatBRL(r.loja),
-                          formatBRL(r.total),
-                          r.totalOrders.toLocaleString('pt-BR'),
-                          r.totalOrders > 0 ? formatBRL(r.tmGeral) : '—',
-                          formatPct(r.shareTotalPct),
-                        ]),
-                        'crepelocks-360-desempenho-unidades',
-                      )
+                      isSingleUnit && focusedStoreMeta
+                        ? exportTableToPdf(
+                            `Desempenho Mensal — ${focusedStoreMeta.name}`,
+                            `Total: ${formatBRL(sumTotal)} | Pedidos: ${sumPedTotal.toLocaleString('pt-BR')}`,
+                            ['Mês/Ano', 'Fat. iFood', 'Fat. Loja', 'Fat. Total', 'Pedidos', 'TM Geral'],
+                            singleUnitMonths.map((m) => {
+                              const totPed = m.ifoodOrders + m.storeOrders;
+                              return [
+                                m.yearMonth,
+                                formatBRL(m.ifood),
+                                formatBRL(m.loja),
+                                formatBRL(m.total),
+                                totPed.toLocaleString('pt-BR'),
+                                totPed > 0 ? formatBRL(m.total / totPed) : '—',
+                              ];
+                            }),
+                            `crepelocks-360-${focusedStoreMeta.id}`,
+                          )
+                        : exportTableToPdf(
+                            'Desempenho Comparativo por Loja',
+                            `Rede: ${formatBRL(sumTotal)} | Pedidos: ${sumPedTotal.toLocaleString('pt-BR')}`,
+                            ['Loja', 'Tipo', 'Status', 'Fat. iFood', 'Fat. Loja', 'Fat. Geral', 'Pedidos', 'TM', '% Rede'],
+                            storeBreakdown.map((r) => [
+                              r.name,
+                              r.type === 'matriz' ? 'Matriz' : r.type === 'filial' ? 'Filial Própria' : 'Franquia',
+                              r.active ? 'Ativa' : `Encerrada${r.closedYear ? ` (${r.closedYear})` : ''}`,
+                              formatBRL(r.ifood),
+                              formatBRL(r.loja),
+                              formatBRL(r.total),
+                              r.totalOrders.toLocaleString('pt-BR'),
+                              r.totalOrders > 0 ? formatBRL(r.tmGeral) : '—',
+                              formatPct(r.shareTotalPct),
+                            ]),
+                            'crepelocks-360-desempenho-unidades',
+                          )
                     }
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] bg-white px-3 py-1.5 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
                   >
@@ -2301,7 +2329,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                   {canEdit && (
                     <button
                       type="button"
-                      onClick={() => openEditor()}
+                      onClick={() => openEditor(isSingleUnit ? activeUnitPerfStoreId : undefined)}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#122B18] whitespace-nowrap"
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -2388,177 +2416,366 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
               </div>
             </div>
 
-            {/* 3 KPI Summary Cards */}
-            <div className="grid gap-4 sm:grid-cols-3">
-              <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
-                <p className="text-xs font-medium text-slate-500">Faturamento Geral da Rede</p>
-                <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#193920] dark:text-emerald-400">
-                  {formatBRL(sumTotal)}
-                </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  {sumPedTotal.toLocaleString('pt-BR')} pedidos · Ticket Médio {sumPedTotal > 0 ? formatBRL(sumTotal / sumPedTotal) : '—'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
-                <p className="text-xs font-medium text-slate-500">Consolidado Loja Física</p>
-                <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                  {formatBRL(sumLoja)}
-                </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  {sumPedLoja.toLocaleString('pt-BR')} pedidos ({sumTotal > 0 ? formatPct((sumLoja / sumTotal) * 100) : '0,0%'})
-                </p>
-              </div>
-              <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
-                <p className="text-xs font-medium text-slate-500">Consolidado iFood Delivery</p>
-                <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                  {formatBRL(sumIfood)}
-                </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  {sumPedIfood.toLocaleString('pt-BR')} pedidos ({sumTotal > 0 ? formatPct((sumIfood / sumTotal) * 100) : '0,0%'})
-                </p>
-              </div>
-            </div>
+            {isSingleUnit && focusedStoreMeta ? (
+              <>
+                {/* 4 Focused KPI Cards for Single Store */}
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
+                    <p className="text-xs font-medium text-slate-500">Faturamento da Unidade</p>
+                    <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#193920] dark:text-emerald-400">
+                      {formatBRL(focusedRow?.total || 0)}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {(focusedRow?.totalOrders || 0).toLocaleString('pt-BR')} pedidos
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
+                    <p className="text-xs font-medium text-slate-500">Loja Física / Balcão</p>
+                    <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                      {formatBRL(focusedRow?.loja || 0)}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {(focusedRow?.ordersLoja || 0).toLocaleString('pt-BR')} ped. (
+                      {focusedRow && focusedRow.total > 0
+                        ? formatPct((focusedRow.loja / focusedRow.total) * 100)
+                        : '0,0%'}
+                      )
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
+                    <p className="text-xs font-medium text-slate-500">iFood Delivery</p>
+                    <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                      {formatBRL(focusedRow?.ifood || 0)}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {(focusedRow?.ordersIfood || 0).toLocaleString('pt-BR')} ped. (
+                      {focusedRow && focusedRow.total > 0
+                        ? formatPct((focusedRow.ifood / focusedRow.total) * 100)
+                        : '0,0%'}
+                      )
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
+                    <p className="text-xs font-medium text-slate-500">Ticket Médio &amp; % Rede</p>
+                    <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {focusedRow && focusedRow.totalOrders > 0
+                        ? formatBRL(focusedRow.tmGeral)
+                        : '—'}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Participação na rede:{' '}
+                      <strong className="font-mono">
+                        {networkPeriodTotal > 0 && focusedRow
+                          ? formatPct((focusedRow.total / networkPeriodTotal) * 100)
+                          : '0,0%'}
+                      </strong>
+                    </p>
+                  </div>
+                </div>
 
-            {/* Desempenho Comparativo por Loja Table */}
-            <div className="overflow-hidden rounded-xl border border-[#E2E7E2] bg-white dark:border-[#223125] dark:bg-[#121C14]">
-              <div className="border-b border-[#E2E7E2] px-6 py-4 dark:border-[#223125]">
-                <h3 className="font-display text-base font-bold">
-                  Desempenho Comparativo por Loja
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Ranking com classificação (Matriz, Filial Própria ou Franquia), pedidos, ticket médio e participação na rede
-                </p>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F6F8F6] text-[11px] font-medium text-slate-600 dark:bg-[#0B120D] dark:text-slate-400">
-                    <tr>
-                      <th className="px-4 py-3">Loja</th>
-                      <th className="px-3 py-3">Classificação</th>
-                      <th className="px-3 py-3">Status</th>
-                      <th className="px-3 py-3 text-right">Fat. iFood</th>
-                      <th className="px-3 py-3 text-right">Ped. iFood</th>
-                      <th className="px-3 py-3 text-right">TM iFood</th>
-                      <th className="px-3 py-3 text-right">Fat. Loja</th>
-                      <th className="px-3 py-3 text-right">Ped. Loja</th>
-                      <th className="px-3 py-3 text-right">TM Loja</th>
-                      <th className="px-3 py-3 text-right">Fat. (Geral (Loja + iFood))</th>
-                      <th className="px-3 py-3 text-right">Pedidos</th>
-                      <th className="px-3 py-3 text-right">TM</th>
-                      <th className="px-4 py-3 text-right">% Rede</th>
-                      {canEdit && <th className="px-4 py-3 text-right">Ações</th>}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E2E7E2] dark:divide-[#223125]">
-                    {storeBreakdown.map((row) => (
-                      <tr
-                        key={row.id}
-                        className="hover:bg-[#F6F8F6]/60 dark:hover:bg-[#18261B]/40"
-                      >
-                        <td className="px-4 py-3.5 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          {row.name}
-                        </td>
-                        <td className="px-3 py-3.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {row.type === 'matriz'
-                            ? 'Matriz'
-                            : row.type === 'filial'
-                              ? 'Filial Própria'
-                              : 'Franquia'}
-                        </td>
-                        <td className="px-3 py-3.5 whitespace-nowrap">
-                          {row.active ? (
-                            <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                              Ativa
-                            </span>
-                          ) : (
-                            <span className="font-semibold text-amber-700 dark:text-amber-400">
-                              Encerrada{row.closedYear ? ` (${row.closedYear})` : ''}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                          {formatBRL(row.ifood)}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                          {row.ordersIfood.toLocaleString('pt-BR')}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-slate-500">
-                          {row.ordersIfood > 0 ? formatBRL(row.tmIfood) : '—'}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                          {formatBRL(row.loja)}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                          {row.ordersLoja.toLocaleString('pt-BR')}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-slate-500">
-                          {row.ordersLoja > 0 ? formatBRL(row.tmLoja) : '—'}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                          {formatBRL(row.total)}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                          {row.totalOrders.toLocaleString('pt-BR')}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                          {row.totalOrders > 0 ? formatBRL(row.tmGeral) : '—'}
-                        </td>
-                        <td className="px-4 py-3.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                          {formatPct(row.shareTotalPct)}
-                        </td>
-                        {canEdit && (
-                          <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => openEditor(row.id)}
-                              className="font-semibold text-[#193920] hover:underline dark:text-emerald-400"
-                            >
-                              + Lançar
-                            </button>
-                          </td>
+                {/* Single-Store Monthly Evolution Chart */}
+                {singleUnitMonths.length > 0 && (
+                  <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
+                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Evolução Mensal — {focusedStoreMeta.name}
+                    </h3>
+                    <div className="mt-4 h-64 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={singleUnitMonths}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2E7E2" />
+                          <XAxis dataKey="yearMonth" tick={{ fontSize: 11 }} />
+                          <YAxis tick={{ fontSize: 11 }} />
+                          <Tooltip formatter={(v: unknown) => formatBRL(Number(v || 0))} />
+                          <Legend />
+                          <Bar dataKey="loja" name="Loja Física" stackId="a" fill="#193920" />
+                          <Bar dataKey="ifood" name="iFood Delivery" stackId="a" fill="#4D9E61" />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                )}
+
+                {/* Single-Store Month-by-Month Breakdown Table */}
+                <div className="overflow-hidden rounded-xl border border-[#E2E7E2] bg-white dark:border-[#223125] dark:bg-[#121C14]">
+                  <div className="border-b border-[#E2E7E2] px-6 py-4 dark:border-[#223125]">
+                    <h3 className="font-display text-base font-bold">
+                      Histórico Mensal — {focusedStoreMeta.name}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Faturamento, pedidos, ticket médio e share iFood mês a mês
+                    </p>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#F6F8F6] text-[11px] font-medium text-slate-600 dark:bg-[#0B120D] dark:text-slate-400">
+                        <tr>
+                          <th className="px-4 py-3">Mês / Ano</th>
+                          <th className="px-3 py-3 text-right">Fat. iFood</th>
+                          <th className="px-3 py-3 text-right">Ped. iFood</th>
+                          <th className="px-3 py-3 text-right">TM iFood</th>
+                          <th className="px-3 py-3 text-right">Fat. Loja</th>
+                          <th className="px-3 py-3 text-right">Ped. Loja</th>
+                          <th className="px-3 py-3 text-right">TM Loja</th>
+                          <th className="px-3 py-3 text-right">Fat. Total</th>
+                          <th className="px-3 py-3 text-right">Pedidos</th>
+                          <th className="px-3 py-3 text-right">TM Geral</th>
+                          <th className="px-4 py-3 text-right">Share iFood</th>
+                          {canEdit && <th className="px-4 py-3 text-right">Ações</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E2E7E2] dark:divide-[#223125]">
+                        {singleUnitMonths.length === 0 ? (
+                          <tr>
+                            <td colSpan={12} className="px-6 py-8 text-center text-slate-500">
+                              Nenhum lançamento de faturamento para esta unidade no período filtrado.
+                            </td>
+                          </tr>
+                        ) : (
+                          singleUnitMonths.map((m) => {
+                            const totPed = m.ifoodOrders + m.storeOrders;
+                            const tmIfood = m.ifoodOrders > 0 ? m.ifood / m.ifoodOrders : 0;
+                            const tmLoja = m.storeOrders > 0 ? m.loja / m.storeOrders : 0;
+                            const tmGeral = totPed > 0 ? m.total / totPed : 0;
+                            const shareIfood = m.total > 0 ? (m.ifood / m.total) * 100 : 0;
+                            return (
+                              <tr
+                                key={m.yearMonth}
+                                className="hover:bg-[#F6F8F6]/60 dark:hover:bg-[#18261B]/40"
+                              >
+                                <td className="px-4 py-3 font-mono font-semibold">
+                                  {MONTH_NAMES[m.monthNum - 1]} {m.year}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono tabular-nums">
+                                  {formatBRL(m.ifood)}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono tabular-nums">
+                                  {m.ifoodOrders.toLocaleString('pt-BR')}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-500">
+                                  {m.ifoodOrders > 0 ? formatBRL(tmIfood) : '—'}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono tabular-nums">
+                                  {formatBRL(m.loja)}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono tabular-nums">
+                                  {m.storeOrders.toLocaleString('pt-BR')}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-500">
+                                  {m.storeOrders > 0 ? formatBRL(tmLoja) : '—'}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                                  {formatBRL(m.total)}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono tabular-nums">
+                                  {totPed.toLocaleString('pt-BR')}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                                  {totPed > 0 ? formatBRL(tmGeral) : '—'}
+                                </td>
+                                <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                                  {formatPct(shareIfood)}
+                                </td>
+                                {canEdit && (
+                                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditor(activeUnitPerfStoreId, m.yearMonth)}
+                                      className="font-semibold text-[#193920] hover:underline dark:text-emerald-400"
+                                    >
+                                      Editar
+                                    </button>
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })
                         )}
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot className="border-t-2 border-[#E2E7E2] bg-[#F6F8F6] font-bold text-slate-900 dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-100">
-                    <tr>
-                      <td colSpan={3} className="px-4 py-3.5 whitespace-nowrap">
-                        TOTAL DA REDE ({storeBreakdown.length} lojas)
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                        {formatBRL(sumIfood)}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                        {sumPedIfood.toLocaleString('pt-BR')}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                        {sumPedIfood > 0 ? formatBRL(sumIfood / sumPedIfood) : '—'}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                        {formatBRL(sumLoja)}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                        {sumPedLoja.toLocaleString('pt-BR')}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                        {sumPedLoja > 0 ? formatBRL(sumLoja / sumPedLoja) : '—'}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono tabular-nums text-[#193920] dark:text-emerald-400">
-                        {formatBRL(sumTotal)}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono tabular-nums">
-                        {sumPedTotal.toLocaleString('pt-BR')}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                        {sumPedTotal > 0 ? formatBRL(sumTotal / sumPedTotal) : '—'}
-                      </td>
-                      <td className="px-4 py-3.5 text-right font-mono tabular-nums">100,0%</td>
-                      {canEdit && <td />}
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-            </div>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* 3 KPI Summary Cards (Visão Geral Todas as Lojas) */}
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
+                    <p className="text-xs font-medium text-slate-500">Faturamento Geral da Rede</p>
+                    <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#193920] dark:text-emerald-400">
+                      {formatBRL(sumTotal)}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {sumPedTotal.toLocaleString('pt-BR')} pedidos · Ticket Médio {sumPedTotal > 0 ? formatBRL(sumTotal / sumPedTotal) : '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
+                    <p className="text-xs font-medium text-slate-500">Consolidado Loja Física</p>
+                    <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                      {formatBRL(sumLoja)}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {sumPedLoja.toLocaleString('pt-BR')} pedidos ({sumTotal > 0 ? formatPct((sumLoja / sumTotal) * 100) : '0,0%'})
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
+                    <p className="text-xs font-medium text-slate-500">Consolidado iFood Delivery</p>
+                    <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                      {formatBRL(sumIfood)}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {sumPedIfood.toLocaleString('pt-BR')} pedidos ({sumTotal > 0 ? formatPct((sumIfood / sumTotal) * 100) : '0,0%'})
+                    </p>
+                  </div>
+                </div>
+
+                {/* Desempenho Comparativo por Loja Table */}
+                <div className="overflow-hidden rounded-xl border border-[#E2E7E2] bg-white dark:border-[#223125] dark:bg-[#121C14]">
+                  <div className="border-b border-[#E2E7E2] px-6 py-4 dark:border-[#223125]">
+                    <h3 className="font-display text-base font-bold">
+                      Desempenho Comparativo por Loja
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Ranking com classificação (Matriz, Filial Própria ou Franquia), pedidos, ticket médio e participação na rede
+                    </p>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#F6F8F6] text-[11px] font-medium text-slate-600 dark:bg-[#0B120D] dark:text-slate-400">
+                        <tr>
+                          <th className="px-4 py-3">Loja</th>
+                          <th className="px-3 py-3">Classificação</th>
+                          <th className="px-3 py-3">Status</th>
+                          <th className="px-3 py-3 text-right">Fat. iFood</th>
+                          <th className="px-3 py-3 text-right">Ped. iFood</th>
+                          <th className="px-3 py-3 text-right">TM iFood</th>
+                          <th className="px-3 py-3 text-right">Fat. Loja</th>
+                          <th className="px-3 py-3 text-right">Ped. Loja</th>
+                          <th className="px-3 py-3 text-right">TM Loja</th>
+                          <th className="px-3 py-3 text-right">Fat. (Geral (Loja + iFood))</th>
+                          <th className="px-3 py-3 text-right">Pedidos</th>
+                          <th className="px-3 py-3 text-right">TM</th>
+                          <th className="px-4 py-3 text-right">% Rede</th>
+                          {canEdit && <th className="px-4 py-3 text-right">Ações</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E2E7E2] dark:divide-[#223125]">
+                        {storeBreakdown.map((row) => (
+                          <tr
+                            key={row.id}
+                            className="hover:bg-[#F6F8F6]/60 dark:hover:bg-[#18261B]/40"
+                          >
+                            <td className="px-4 py-3.5 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => onUnitPerfStoreChange?.(row.id)}
+                                className="text-left hover:text-[#193920] hover:underline dark:hover:text-emerald-400"
+                              >
+                                {row.name}
+                              </button>
+                            </td>
+                            <td className="px-3 py-3.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              {row.type === 'matriz'
+                                ? 'Matriz'
+                                : row.type === 'filial'
+                                  ? 'Filial Própria'
+                                  : 'Franquia'}
+                            </td>
+                            <td className="px-3 py-3.5 whitespace-nowrap">
+                              {row.active ? (
+                                <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                  Ativa
+                                </span>
+                              ) : (
+                                <span className="font-semibold text-amber-700 dark:text-amber-400">
+                                  Encerrada{row.closedYear ? ` (${row.closedYear})` : ''}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                              {formatBRL(row.ifood)}
+                            </td>
+                            <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                              {row.ordersIfood.toLocaleString('pt-BR')}
+                            </td>
+                            <td className="px-3 py-3.5 text-right font-mono tabular-nums text-slate-500">
+                              {row.ordersIfood > 0 ? formatBRL(row.tmIfood) : '—'}
+                            </td>
+                            <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                              {formatBRL(row.loja)}
+                            </td>
+                            <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                              {row.ordersLoja.toLocaleString('pt-BR')}
+                            </td>
+                            <td className="px-3 py-3.5 text-right font-mono tabular-nums text-slate-500">
+                              {row.ordersLoja > 0 ? formatBRL(row.tmLoja) : '—'}
+                            </td>
+                            <td className="px-3 py-3.5 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                              {formatBRL(row.total)}
+                            </td>
+                            <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                              {row.totalOrders.toLocaleString('pt-BR')}
+                            </td>
+                            <td className="px-3 py-3.5 text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                              {row.totalOrders > 0 ? formatBRL(row.tmGeral) : '—'}
+                            </td>
+                            <td className="px-4 py-3.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {formatPct(row.shareTotalPct)}
+                            </td>
+                            {canEdit && (
+                              <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditor(row.id)}
+                                  className="font-semibold text-[#193920] hover:underline dark:text-emerald-400"
+                                >
+                                  + Lançar
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot className="border-t-2 border-[#E2E7E2] bg-[#F6F8F6] font-bold text-slate-900 dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-100">
+                        <tr>
+                          <td colSpan={3} className="px-4 py-3.5 whitespace-nowrap">
+                            TOTAL DA REDE ({storeBreakdown.length} lojas)
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                            {formatBRL(sumIfood)}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                            {sumPedIfood.toLocaleString('pt-BR')}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                            {sumPedIfood > 0 ? formatBRL(sumIfood / sumPedIfood) : '—'}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                            {formatBRL(sumLoja)}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                            {sumPedLoja.toLocaleString('pt-BR')}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                            {sumPedLoja > 0 ? formatBRL(sumLoja / sumPedLoja) : '—'}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums text-[#193920] dark:text-emerald-400">
+                            {formatBRL(sumTotal)}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums">
+                            {sumPedTotal.toLocaleString('pt-BR')}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                            {sumPedTotal > 0 ? formatBRL(sumTotal / sumPedTotal) : '—'}
+                          </td>
+                          <td className="px-4 py-3.5 text-right font-mono tabular-nums">100,0%</td>
+                          {canEdit && <td />}
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         );
       })()}

@@ -22,12 +22,21 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isEmailPasswordUser() {
+      return isSignedIn() &&
+        request.auth.token.email != null &&
+        request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email == 'tiago.rodrigues2933@gmail.com';
+      return isSignedIn() && (
+        (isVerified() && request.auth.token.email == 'tiago.rodrigues2933@gmail.com') ||
+        request.auth.uid == 'zArxiwrheLM72MVkB5jp4UM4rDp2'
+      );
     }
 
     function userDocExists() {
@@ -40,7 +49,10 @@ service cloud.firestore {
 
     function isActiveUser() {
       return isBootstrappedAdmin() || (
-        isVerified() && userDocExists() && currentUserDoc().active == true
+        (isVerified() || isEmailPasswordUser()) &&
+        userDocExists() &&
+        currentUserDoc().active == true &&
+        currentUserDoc().email == request.auth.token.email
       );
     }
 
@@ -344,10 +356,11 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isFullAdmin());
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isFullAdmin());
       allow list: if isFullAdmin();
-      allow create: if isVerified() && isValidId(uid) && isValidUserProfile(incoming()) && (
+      allow create: if isSignedIn() && isValidId(uid) && isValidUserProfile(incoming()) && (
         isFullAdmin() || (
+          isVerified() &&
           request.auth.uid == uid &&
           incoming().uid == request.auth.uid &&
           incoming().email == request.auth.token.email &&
@@ -358,10 +371,12 @@ service cloud.firestore {
           )
         )
       );
-      allow update: if isVerified() && isValidId(uid) && isValidUserProfile(incoming()) && (
+      allow update: if isSignedIn() && isValidId(uid) && isValidUserProfile(incoming()) && (
         isFullAdmin() || (
+          (isVerified() || isEmailPasswordUser()) &&
           request.auth.uid == uid &&
           incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
           incoming().role == existing().role &&
           incoming().active == existing().active &&
           incoming().fullAccessEnabled == existing().fullAccessEnabled &&
@@ -374,9 +389,9 @@ service cloud.firestore {
     }
 
     match /user_invites/{inviteId} {
-      allow get: if isVerified() && isValidId(inviteId) && (
+      allow get: if isValidId(inviteId) && (
         isFullAdmin() ||
-        (resource != null && resource.data.email == request.auth.token.email)
+        (isVerified() && resource != null && resource.data.email == request.auth.token.email)
       );
       allow list: if isFullAdmin();
       allow create, update: if isFullAdmin() && isValidId(inviteId) && isValidUserInvite(incoming());

@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
-  Building2,
   Calculator,
   Check,
   CheckCircle2,
@@ -69,6 +68,7 @@ export type CmvTab =
 interface CmvEngineeringViewProps {
   stores: StoreUnit[];
   selectedStoreId: string;
+  activeStoreId?: string;
   ingredients: IngredientRecord[];
   subRecipes: SubRecipeRecord[];
   products: ProductRecipeRecord[];
@@ -81,6 +81,7 @@ interface CmvEngineeringViewProps {
   activeSubTab?: CmvTab;
   onSubTabChange?: (tab: CmvTab) => void;
   onOpenStoreModal?: (store?: StoreUnit) => void;
+  onOpenMigrationTab?: () => void;
 }
 
 type FichaChannel = 'delivery' | 'loja' | 'express';
@@ -134,6 +135,7 @@ function formatShortDate(iso?: string): string {
 export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   stores,
   selectedStoreId,
+  activeStoreId,
   ingredients,
   subRecipes,
   products,
@@ -142,20 +144,13 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   currentUser,
   canEdit,
   canAdmin,
-  isFullAdmin = false,
   activeSubTab,
-  onSubTabChange,
-  onOpenStoreModal,
+  onOpenMigrationTab,
 }) => {
   const [tab, setTab] = useState<CmvTab>(activeSubTab || 'pricing_delivery');
   useEffect(() => {
     if (activeSubTab && activeSubTab !== tab) setTab(activeSubTab);
   }, [activeSubTab, tab]);
-
-  const selectTab = (next: CmvTab) => {
-    setTab(next);
-    onSubTabChange?.(next);
-  };
 
   const [fichaChannel, setFichaChannel] = useState<FichaChannel>('delivery');
   const [diagFilter, setDiagFilter] = useState<DiagnosticFilter>('all');
@@ -173,10 +168,21 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 3800);
   };
 
-  const activeStoreFilter = selectedStoreId === 'all' ? undefined : selectedStoreId;
+  const scopedStoreId =
+    (tab === 'pricing_delivery' ||
+      tab === 'pricing_store' ||
+      tab === 'pricing_express') &&
+    activeStoreId
+      ? activeStoreId
+      : selectedStoreId;
+  const activeStoreFilter = scopedStoreId === 'all' ? undefined : scopedStoreId;
   const activeStoreLabel = activeStoreFilter
     ? stores.find((s) => s.id === activeStoreFilter)?.name || activeStoreFilter
-    : 'Tabela Base Global (Todas as Lojas)';
+    : tab === 'pricing_delivery'
+      ? 'Tabela Base Delivery'
+      : tab === 'pricing_express'
+        ? 'Tabela Base Express'
+        : 'Tabela Base Global (Todas as Lojas)';
 
   const getEffectiveIngredientPurchaseCost = (ing: IngredientRecord): number => {
     if (activeStoreFilter && ing.storeCostOverrides?.[activeStoreFilter] !== undefined) {
@@ -1917,6 +1923,29 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       )}
 
       {/* Crepelocks Precificação Top Context Bar */}
+      {products.length === 0 && ingredients.length === 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <div className="space-y-1">
+            <p className="font-semibold text-sm">
+              Este novo banco ainda não possui produtos ou insumos importados
+            </p>
+            <p className="opacity-90">
+              Conecte ou importe os dados dos projetos anteriores (Crepelocks-CMV, Ambiente Anterior AI Studio ou backup JSON/Excel) para preencher as fichas e replicar entre as lojas.
+            </p>
+          </div>
+          {onOpenMigrationTab && (
+            <button
+              type="button"
+              onClick={onOpenMigrationTab}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-4 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0 hover:bg-[#122B18]"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5" />
+              Ir para Importador &amp; Migração
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E7E2] bg-white px-5 py-3.5 dark:border-[#223125] dark:bg-[#121C14]">
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -1928,31 +1957,6 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isFullAdmin && onOpenStoreModal && (
-            <>
-              {activeStoreFilter && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const current = stores.find((s) => s.id === activeStoreFilter);
-                    onOpenStoreModal(current);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-200"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                  Editar Loja
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onOpenStoreModal()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#193920]/30 bg-[#EBF3EC] px-3 py-1.5 text-xs font-semibold text-[#193920] hover:bg-[#DCEBDD] whitespace-nowrap shrink-0 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
-              >
-                <Building2 className="h-3.5 w-3.5" />
-                + Nova Loja
-              </button>
-            </>
-          )}
           {canEdit && (
             <button
               type="button"
@@ -2092,39 +2096,6 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
             PDF
           </button>
         </div>
-      </div>
-
-      {/* Crepelocks Precificação 8-Tab Bar */}
-      <div className="flex items-center gap-1 rounded-lg border border-[#E2E7E2] bg-white p-1 dark:border-[#223125] dark:bg-[#121C14] overflow-x-auto">
-        {(
-          [
-            ['pricing_delivery', 'Precificação Delivery', Truck],
-            ['pricing_store', 'Precificação Loja', Store],
-            ['pricing_express', 'Precificação Express', Zap],
-            ['markup', 'Markup & Taxas (4 Cards)', Calculator],
-            ['products', `Fichas Técnicas (${products.length})`, ChefHat],
-            ['subrecipes', `Cálculo de Receitas (${subRecipes.length})`, Layers],
-            ['ingredients', `Base de Custos (${ingredients.length})`, Package],
-            ['categories_rep', 'Categorias & Replicação', FolderCog],
-          ] as Array<[CmvTab, string, React.ComponentType<{ className?: string }>]>
-        ).map(([id, label, Icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => {
-              selectTab(id);
-              setCatFilter('all');
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-              tab === id
-                ? 'bg-[#193920] text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-            }`}
-          >
-            <Icon className="h-3.5 w-3.5" />
-            {label}
-          </button>
-        ))}
       </div>
 
       {/* ===================== TABS: PRECIFICAÇÃO POR CANAL (DELIVERY / LOJA / EXPRESS) ===================== */}

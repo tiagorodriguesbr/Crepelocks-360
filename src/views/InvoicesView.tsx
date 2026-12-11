@@ -3,7 +3,6 @@ import { Html5Qrcode } from 'html5-qrcode';
 import {
   AlertTriangle,
   ArrowUpDown,
-  Building2,
   Camera,
   Check,
   CheckCircle2,
@@ -82,12 +81,9 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   currentUser,
   canEdit,
   canAdmin,
-  isFullAdmin = false,
   activeStoreTab,
-  onStoreTabChange,
-  onOpenStoreModal,
 }) => {
-  // Worksheet store tab (synced with sidebar per-store tab and global store selector)
+  // Worksheet store tab driven directly by the left sidebar
   const [localStoreId, setLocalStoreId] = useState<string>(
     activeStoreTab || (selectedStoreId !== 'all' ? selectedStoreId : stores[0]?.id || 'all'),
   );
@@ -96,16 +92,6 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
       setLocalStoreId(activeStoreTab);
     }
   }, [activeStoreTab, localStoreId]);
-  useEffect(() => {
-    if (selectedStoreId !== 'all') {
-      setLocalStoreId(selectedStoreId);
-    }
-  }, [selectedStoreId]);
-
-  const selectStoreTab = (storeId: string) => {
-    setLocalStoreId(storeId);
-    onStoreTabChange?.(storeId);
-  };
 
   const [monthFilter, setMonthFilter] = useState<string>('');
   const [dateMode, setDateMode] = useState<'entryDate' | 'dueDate'>('entryDate');
@@ -162,10 +148,10 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
 
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
-  const effectiveStoreFilter = useMemo(() => {
-    if (selectedStoreId !== 'all') return selectedStoreId;
-    return localStoreId || 'all';
-  }, [selectedStoreId, localStoreId]);
+  const effectiveStoreFilter = useMemo(
+    () => activeStoreTab || localStoreId || 'all',
+    [activeStoreTab, localStoreId],
+  );
 
   const visibleStores = useMemo(
     () =>
@@ -738,39 +724,14 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-            Contas a Pagar · Planilha Fiscal &amp; Boletos
+            Contas a Pagar ·{' '}
+            {effectiveStoreFilter === 'all'
+              ? 'Todas as Lojas'
+              : storeNameMap.get(effectiveStoreFilter) || effectiveStoreFilter}
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Planilha estilo Excel separada por loja com Dual Scanner, vencimentos, cross-month e prevenção de duplicatas
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            Planilha fiscal com leitor de código de barras, vencimentos e prevenção de duplicatas
           </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {isFullAdmin && onOpenStoreModal && (
-            <>
-              {effectiveStoreFilter !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const current = stores.find((s) => s.id === effectiveStoreFilter);
-                    onOpenStoreModal(current);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#223125] dark:bg-[#121C14] dark:text-slate-200 whitespace-nowrap shrink-0"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                  Editar Loja
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onOpenStoreModal()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#122B18] whitespace-nowrap shrink-0"
-              >
-                <Building2 className="h-3.5 w-3.5" />
-                + Nova Loja
-              </button>
-            </>
-          )}
         </div>
       </div>
 
@@ -785,62 +746,6 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
 
       {/* ===================== PLANILHA FISCAL EXCEL MODE ===================== */}
       <div className="space-y-3">
-        {/* Top Store Switcher Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E3B25] bg-[#122618] px-3.5 py-2 text-xs text-white">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 font-semibold uppercase tracking-wider text-emerald-200/80">
-              ALTERNAR LOJA:
-            </span>
-            {stores.map((s) => {
-              const active = effectiveStoreFilter === s.id;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  disabled={selectedStoreId !== 'all'}
-                  onClick={() => selectStoreTab(s.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition whitespace-nowrap ${
-                    active
-                      ? 'bg-[#1F6F3D] text-white ring-1 ring-emerald-400/50'
-                      : 'bg-white/10 text-slate-200 hover:bg-white/20 disabled:opacity-60'
-                  }`}
-                >
-                  {s.name}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              disabled={selectedStoreId !== 'all'}
-              onClick={() => selectStoreTab('all')}
-              className={`rounded-lg px-3 py-1 text-xs font-medium transition whitespace-nowrap ${
-                effectiveStoreFilter === 'all'
-                  ? 'bg-[#1F6F3D] text-white ring-1 ring-emerald-400/50'
-                  : 'bg-white/10 text-slate-200 hover:bg-white/20 disabled:opacity-60'
-              }`}
-            >
-              Todas as Lojas ({filteredInvoices.length})
-            </button>
-            {isFullAdmin && onOpenStoreModal && (
-              <button
-                type="button"
-                onClick={() => onOpenStoreModal()}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/80 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Nova Loja
-              </button>
-            )}
-          </div>
-          <span className="text-[11px] text-emerald-200">
-            Visualizando:{' '}
-            <strong className="text-white">
-              {effectiveStoreFilter === 'all'
-                ? 'Todas as Lojas'
-                : storeNameMap.get(effectiveStoreFilter) || effectiveStoreFilter}
-            </strong>
-          </span>
-        </div>
 
           {/* Month Navigation + Dual-Month Mode + 5 Interactive KPI Cards (ExcelTopCards) */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E7E2] bg-white px-3.5 py-2.5 dark:border-[#223125] dark:bg-[#121C14]">
@@ -1221,43 +1126,6 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                 </div>
               </div>
             )}
-
-            {/* Worksheet LOJAS Tab Strip */}
-            <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[#E2E7E2] bg-[#EFF3EF] px-3 py-1.5 text-xs dark:border-[#223125] dark:bg-[#0D150F]">
-              <span className="mr-1 font-mono text-[10px] font-bold uppercase text-slate-500">
-                LOJAS:
-              </span>
-              {stores.map((s) => {
-                const active = effectiveStoreFilter === s.id;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    disabled={selectedStoreId !== 'all'}
-                    onClick={() => selectStoreTab(s.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-t border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
-                      active
-                        ? 'border-[#D4DCD4] border-b-white bg-white font-semibold text-[#193920] dark:border-[#223125] dark:bg-[#121C14] dark:text-emerald-300'
-                        : 'border-transparent text-slate-600 hover:bg-white/60 dark:text-slate-400'
-                    }`}
-                  >
-                    {s.name}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                disabled={selectedStoreId !== 'all'}
-                onClick={() => selectStoreTab('all')}
-                className={`rounded-t border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
-                  effectiveStoreFilter === 'all'
-                    ? 'border-[#D4DCD4] border-b-white bg-white font-semibold text-[#193920] dark:border-[#223125] dark:bg-[#121C14] dark:text-emerald-300'
-                    : 'border-transparent text-slate-600 hover:bg-white/60 dark:text-slate-400'
-                }`}
-              >
-                Todas as Lojas (Consolidado)
-              </button>
-            </div>
 
             {/* Excel Data Grid (Columns A..I) */}
             <div className="max-h-[600px] overflow-auto">

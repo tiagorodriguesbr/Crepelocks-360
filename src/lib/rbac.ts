@@ -1,4 +1,4 @@
-import { BOOTSTRAPPED_ADMIN_EMAIL } from './firebase';
+import { BOOTSTRAPPED_ADMIN_EMAIL, BOOTSTRAPPED_ADMIN_UIDS } from './firebase';
 import {
   type ModuleId,
   type PermissionLevel,
@@ -18,9 +18,21 @@ export function isBootstrappedAdminEmail(email: string | null | undefined): bool
   return normalizeEmail(email) === normalizeEmail(BOOTSTRAPPED_ADMIN_EMAIL);
 }
 
+export function isBootstrappedAdminUid(uid: string | null | undefined): boolean {
+  if (!uid) return false;
+  return (BOOTSTRAPPED_ADMIN_UIDS as readonly string[]).includes(uid.trim());
+}
+
+export function isBootstrappedAdminUser(
+  email: string | null | undefined,
+  uid?: string | null,
+): boolean {
+  return isBootstrappedAdminEmail(email) || isBootstrappedAdminUid(uid);
+}
+
 export function isEffectiveFullAdmin(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
-  if (isBootstrappedAdminEmail(user.email)) return true;
+  if (isBootstrappedAdminUser(user.email, user.uid)) return true;
   if (!user.active) return false;
   return (
     user.role === 'socio' ||

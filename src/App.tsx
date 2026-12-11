@@ -9,6 +9,8 @@ import {
   Calculator,
   CheckSquare,
   ChefHat,
+  ChevronDown,
+  ChevronRight,
   ClipboardList,
   CreditCard,
   Database,
@@ -118,8 +120,8 @@ const SYSTEM_NAV: NavSystemItem[] = [
   },
   {
     id: 'store_ops',
-    label: 'Gestão Urca',
-    subtitle: 'Operação Diária & Inventário',
+    label: 'Gestão de Lojas',
+    subtitle: 'Operação por Unidade & Estoque',
     icon: Store,
     subTabs: [
       { id: 'overview', label: 'Visão Geral', icon: LayoutDashboard },
@@ -129,7 +131,6 @@ const SYSTEM_NAV: NavSystemItem[] = [
       { id: 'valuation', label: 'Compra de Estoque', icon: Calculator },
       { id: 'reports', label: 'Relatórios', icon: BarChart3 },
       { id: 'store_audit', label: 'Auditoria', icon: History },
-      { id: 'store_team', label: 'Equipe', icon: Users },
     ],
   },
   {
@@ -166,6 +167,7 @@ function CrepelocksApp() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [activeModule, setActiveModule] = useState<ModuleId>('executive');
   const [activeSubTabs, setActiveSubTabs] = useState<Record<ModuleId, string>>({
     executive: 'revenue',
@@ -181,6 +183,39 @@ function CrepelocksApp() {
     return localStorage.getItem('crepelocks360_theme') === 'dark';
   });
   const [hasPersistedStores, setHasPersistedStores] = useState(false);
+  const [activeOpsStoreId, setActiveOpsStoreId] = useState<string>('urca');
+  const [expandedOpsStores, setExpandedOpsStores] = useState<Record<string, boolean>>({
+    urca: true,
+  });
+  const [activeUnitPerfStoreId, setActiveUnitPerfStoreId] = useState<string>('all');
+  const [expandedUnitPerf, setExpandedUnitPerf] = useState<boolean>(true);
+  const [activeCmvStoreByTab, setActiveCmvStoreByTab] = useState<{
+    pricing_delivery: string;
+    pricing_store: string;
+    pricing_express: string;
+  }>({
+    pricing_delivery: 'all',
+    pricing_store: 'all',
+    pricing_express: 'all',
+  });
+  const [expandedCmvTrees, setExpandedCmvTrees] = useState<{
+    pricing_delivery: boolean;
+    pricing_store: boolean;
+    pricing_express: boolean;
+  }>({
+    pricing_delivery: true,
+    pricing_store: true,
+    pricing_express: true,
+  });
+  const [manualValuationStores, setManualValuationStores] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const saved = localStorage.getItem('crepelocks360_val_stores');
+      return saved ? (JSON.parse(saved) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [storeModalState, setStoreModalState] = useState<{
     open: boolean;
     store: StoreUnit | null;
@@ -228,11 +263,19 @@ function CrepelocksApp() {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
       if (fbUser) {
+        setAuthError(null);
         try {
           const profile = await syncOrBootstrapUserProfile(fbUser);
           setCurrentUser(profile);
         } catch (err) {
           console.error(err);
+          setCurrentUser(null);
+          setAuthError(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível carregar seu perfil de acesso.',
+          );
+          await signOutSession().catch(() => {});
         }
       } else {
         setCurrentUser(null);
@@ -418,24 +461,128 @@ function CrepelocksApp() {
       !isFullAdmin &&
       currentUser &&
       !currentUser.allStores &&
-      accessibleStores.length > 0 &&
-      selectedStoreId === 'all'
+      accessibleStores.length > 0
     ) {
-      setSelectedStoreId(accessibleStores[0].id);
+      const firstId = accessibleStores[0].id;
+      if (selectedStoreId === 'all') setSelectedStoreId(firstId);
+      if (activeUnitPerfStoreId === 'all') setActiveUnitPerfStoreId(firstId);
+      if (
+        activeCmvStoreByTab.pricing_delivery === 'all' ||
+        activeCmvStoreByTab.pricing_store === 'all' ||
+        activeCmvStoreByTab.pricing_express === 'all'
+      ) {
+        setActiveCmvStoreByTab((prev) => ({
+          pricing_delivery:
+            prev.pricing_delivery === 'all' ? firstId : prev.pricing_delivery,
+          pricing_store: prev.pricing_store === 'all' ? firstId : prev.pricing_store,
+          pricing_express: prev.pricing_express === 'all' ? firstId : prev.pricing_express,
+        }));
+      }
     }
-  }, [isFullAdmin, currentUser, accessibleStores, selectedStoreId]);
+  }, [
+    isFullAdmin,
+    currentUser,
+    accessibleStores,
+    selectedStoreId,
+    activeUnitPerfStoreId,
+    activeCmvStoreByTab,
+  ]);
 
-  const pendingChecklistCount = useMemo(() => {
-    const scopeId =
-      selectedStoreId === 'all'
-        ? accessibleStores.find((s) => s.id === 'urca')?.id || accessibleStores[0]?.id
-        : selectedStoreId;
-    return tasks.filter(
-      (t) => (!scopeId || t.storeId === scopeId) && t.status !== 'concluida',
-    ).length;
-  }, [tasks, selectedStoreId, accessibleStores]);
+  useEffect(() => {
+    if (accessibleStores.length === 0) return;
+    if (selectedStoreId !== 'all' && accessibleStores.some((s) => s.id === selectedStoreId)) {
+      setActiveOpsStoreId(selectedStoreId);
+      setExpandedOpsStores((prev) => ({ ...prev, [selectedStoreId]: true }));
+      return;
+    }
+    if (!accessibleStores.some((s) => s.id === activeOpsStoreId)) {
+      const fallback = accessibleStores.find((s) => s.id === 'urca')?.id || accessibleStores[0].id;
+      setActiveOpsStoreId(fallback);
+      setExpandedOpsStores((prev) => ({ ...prev, [fallback]: true }));
+    }
+  }, [accessibleStores, selectedStoreId, activeOpsStoreId]);
+
+  const isValuationEnabledForStore = (storeId: string): boolean =>
+    storeId === 'urca' ||
+    manualValuationStores.includes(storeId) ||
+    stockValuations.some((v) => v.storeId === storeId);
+
+  const enableValuationForStore = (storeId: string, closeDrawer = false) => {
+    setManualValuationStores((prev) => {
+      if (prev.includes(storeId)) return prev;
+      const next = [...prev, storeId];
+      try {
+        localStorage.setItem('crepelocks360_val_stores', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    setActiveOpsStoreId(storeId);
+    setExpandedOpsStores((prev) => ({ ...prev, [storeId]: true }));
+    navigateToSubTab('store_ops', 'valuation', closeDrawer);
+  };
+
+  useEffect(() => {
+    if (
+      activeSubTabs.store_ops === 'valuation' &&
+      !isValuationEnabledForStore(activeOpsStoreId)
+    ) {
+      setActiveSubTabs((prev) => ({ ...prev, store_ops: 'overview' }));
+    }
+  }, [activeOpsStoreId, activeSubTabs.store_ops, stockValuations, manualValuationStores]);
 
   const cmvSettings = cmvSettingsList[0] || DEFAULT_CMV_SETTINGS;
+  const activeOpsStoreMeta = accessibleStores.find((s) => s.id === activeOpsStoreId);
+  const hasSidebarStoreTree =
+    activeModule === 'invoices' ||
+    activeModule === 'store_ops' ||
+    (activeModule === 'executive' && activeSubTabs.executive === 'unit_performance') ||
+    (activeModule === 'cmv' &&
+      (activeSubTabs.cmv === 'pricing_delivery' ||
+        activeSubTabs.cmv === 'pricing_store' ||
+        activeSubTabs.cmv === 'pricing_express'));
+
+  const activeContextStoreLabel = useMemo(() => {
+    if (activeModule === 'store_ops') {
+      return activeOpsStoreMeta?.name || activeOpsStoreId;
+    }
+    if (activeModule === 'invoices') {
+      if (activeSubTabs.invoices === 'all') return 'Todas as Lojas';
+      return stores.find((s) => s.id === activeSubTabs.invoices)?.name || activeSubTabs.invoices;
+    }
+    if (activeModule === 'executive' && activeSubTabs.executive === 'unit_performance') {
+      if (activeUnitPerfStoreId === 'all') return 'Visão Geral (Todas as Lojas)';
+      return stores.find((s) => s.id === activeUnitPerfStoreId)?.name || activeUnitPerfStoreId;
+    }
+    if (
+      activeModule === 'cmv' &&
+      (activeSubTabs.cmv === 'pricing_delivery' ||
+        activeSubTabs.cmv === 'pricing_store' ||
+        activeSubTabs.cmv === 'pricing_express')
+    ) {
+      const key = activeSubTabs.cmv;
+      const storeVal = activeCmvStoreByTab[key];
+      if (storeVal === 'all') {
+        if (key === 'pricing_delivery') return 'Tabela Base Delivery';
+        return key === 'pricing_express' ? 'Tabela Base Express' : 'Tabela Base (Todas)';
+      }
+      return stores.find((s) => s.id === storeVal)?.name || storeVal;
+    }
+    return selectedStoreId === 'all'
+      ? `${accessibleStores.length} lojas no escopo`
+      : stores.find((s) => s.id === selectedStoreId)?.name || selectedStoreId;
+  }, [
+    activeModule,
+    activeOpsStoreMeta,
+    activeOpsStoreId,
+    activeSubTabs,
+    activeUnitPerfStoreId,
+    activeCmvStoreByTab,
+    selectedStoreId,
+    accessibleStores.length,
+    stores,
+  ]);
 
   if (!authReady) {
     return (
@@ -448,7 +595,12 @@ function CrepelocksApp() {
   }
 
   if (!firebaseUser || !currentUser) {
-    return <LoginScreen />;
+    return (
+      <LoginScreen
+        authError={authError}
+        onClearAuthError={() => setAuthError(null)}
+      />
+    );
   }
 
   if (!currentUser.active) {
@@ -472,82 +624,390 @@ function CrepelocksApp() {
     <nav className="flex-1 space-y-1 overflow-y-auto p-3">
       <div className="px-2.5 pb-2 pt-1">
         <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-          {activeModule === 'invoices' ? 'Contas por Loja' : `Módulos — ${activeNavMeta.label}`}
+          {activeModule === 'invoices'
+            ? 'Contas por Loja'
+            : activeModule === 'store_ops'
+              ? 'Unidades da Rede'
+              : `Módulos — ${activeNavMeta.label}`}
         </p>
         <p className="mt-0.5 truncate text-[11px] text-slate-500">
           {activeNavMeta.subtitle}
         </p>
       </div>
 
-      {displayedSubTabs.map((sub) => {
-        const SubIcon = sub.icon;
-        const subActive = activeSubTabs[activeModule] === sub.id;
-        const showChecklistBadge =
-          activeModule === 'store_ops' &&
-          sub.id === 'checklist' &&
-          pendingChecklistCount > 0;
-        const invoiceBadgeCount =
-          activeModule === 'invoices' && sub.id !== 'all'
-            ? invoices.filter((i) => i.storeId === sub.id).length
-            : 0;
+      {activeModule === 'store_ops' ? (
+        <div className="space-y-1.5">
+          {accessibleStores.map((store) => {
+            const isSelectedStore = activeOpsStoreId === store.id;
+            const isExpanded = Boolean(expandedOpsStores[store.id]);
+            const storePendingTasks = tasks.filter(
+              (t) => t.storeId === store.id && t.status !== 'concluida',
+            ).length;
+            const storeValEnabled = isValuationEnabledForStore(store.id);
+            const storeSubItems = activeNavMeta.subTabs.filter(
+              (sub) => sub.id !== 'valuation' || storeValEnabled,
+            );
 
-        return (
-          <button
-            key={sub.id}
-            type="button"
-            onClick={() => navigateToSubTab(activeModule, sub.id, isMobile)}
-            className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2.5 text-left transition ${
-              subActive
-                ? 'bg-[#193920] text-white shadow-sm'
-                : 'text-slate-700 hover:bg-[#F6F8F6] hover:text-slate-900 dark:text-slate-200 dark:hover:bg-[#18261B]'
-            }`}
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <SubIcon
-                className={`h-4 w-4 shrink-0 ${
-                  subActive ? 'text-white' : 'text-slate-400 dark:text-slate-400'
-                }`}
-              />
-              <div className="min-w-0">
-                <span className="block truncate text-xs font-semibold">
-                  {sub.label}
-                </span>
-                {sub.subtitle && (
-                  <span
-                    className={`block truncate text-[10px] ${
-                      subActive ? 'text-emerald-100/85' : 'text-slate-400'
-                    }`}
-                  >
-                    {sub.subtitle}
-                  </span>
+            return (
+              <div key={store.id} className="rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isSelectedStore) {
+                      setExpandedOpsStores((prev) => ({
+                        ...prev,
+                        [store.id]: !prev[store.id],
+                      }));
+                    } else {
+                      setActiveOpsStoreId(store.id);
+                      setExpandedOpsStores((prev) => ({
+                        ...prev,
+                        [store.id]: true,
+                      }));
+                    }
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition ${
+                    isSelectedStore
+                      ? 'bg-[#193920] text-white shadow-sm'
+                      : 'text-slate-700 hover:bg-[#F6F8F6] hover:text-slate-900 dark:text-slate-200 dark:hover:bg-[#18261B]'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <Store
+                      className={`h-4 w-4 shrink-0 ${
+                        isSelectedStore ? 'text-white' : 'text-slate-400'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <span className="block truncate text-xs font-semibold">
+                        {store.name}
+                      </span>
+                      <span
+                        className={`block truncate text-[10px] ${
+                          isSelectedStore ? 'text-emerald-100/85' : 'text-slate-400'
+                        }`}
+                      >
+                        {store.active ? store.tag : `${store.tag} · Encerrada`}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {storePendingTasks > 0 && (
+                      <span
+                        className={`font-mono text-[10px] font-bold tabular-nums ${
+                          isSelectedStore
+                            ? 'text-emerald-200'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {storePendingTasks}
+                      </span>
+                    )}
+                    {isExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 opacity-80" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 opacity-70" />
+                    )}
+                  </div>
+                </button>
+
+                {isExpanded && (
+                  <div className="ml-3.5 mt-1 space-y-0.5 border-l border-[#E2E7E2] pl-2.5 dark:border-[#223125]">
+                    {storeSubItems.map((sub) => {
+                      const SubIcon = sub.icon;
+                      const isSubActive =
+                        isSelectedStore && activeSubTabs.store_ops === sub.id;
+                      const showChecklistCount =
+                        sub.id === 'checklist' && storePendingTasks > 0;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveOpsStoreId(store.id);
+                            setExpandedOpsStores((prev) => ({
+                              ...prev,
+                              [store.id]: true,
+                            }));
+                            navigateToSubTab('store_ops', sub.id, isMobile);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition ${
+                            isSubActive
+                              ? 'bg-[#EBF3EC] font-semibold text-[#193920] dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'font-medium text-slate-600 hover:bg-[#F6F8F6] hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#18261B]'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <SubIcon className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                            <span className="truncate">{sub.label}</span>
+                          </span>
+                          {showChecklistCount && (
+                            <span className="font-mono text-[10px] font-bold tabular-nums text-amber-700 dark:text-amber-400">
+                              {storePendingTasks}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    {!storeValEnabled && canEditModule(currentUser, 'store_ops') && (
+                      <button
+                        type="button"
+                        onClick={() => enableValuationForStore(store.id, isMobile)}
+                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[11px] font-medium text-[#193920]/80 hover:bg-[#EBF3EC] hover:text-[#193920] dark:text-emerald-400/80 dark:hover:bg-emerald-950/40"
+                      >
+                        <Plus className="h-3 w-3 shrink-0" />
+                        <span className="truncate">Compra de Estoque</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
-            </div>
-            {showChecklistBadge && (
-              <span
-                className={`font-mono text-[11px] font-bold tabular-nums ${
-                  subActive
-                    ? 'text-emerald-200'
-                    : 'text-amber-700 dark:text-amber-400'
-                }`}
-              >
-                {pendingChecklistCount}
-              </span>
-            )}
-            {invoiceBadgeCount > 0 && (
-              <span
-                className={`font-mono text-[11px] font-bold tabular-nums ${
-                  subActive
-                    ? 'text-emerald-200'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                {invoiceBadgeCount}
-              </span>
-            )}
-          </button>
-        );
-      })}
+            );
+          })}
+        </div>
+      ) : (
+        displayedSubTabs.map((sub) => {
+          const SubIcon = sub.icon;
+          const subActive = activeSubTabs[activeModule] === sub.id;
+          const invoiceBadgeCount =
+            activeModule === 'invoices' && sub.id !== 'all'
+              ? invoices.filter((i) => i.storeId === sub.id).length
+              : 0;
+
+          const isUnitPerfTree =
+            activeModule === 'executive' && sub.id === 'unit_performance';
+          const isPricingDeliveryTree =
+            activeModule === 'cmv' && sub.id === 'pricing_delivery';
+          const isPricingStoreTree =
+            activeModule === 'cmv' && sub.id === 'pricing_store';
+          const isPricingExpressTree =
+            activeModule === 'cmv' && sub.id === 'pricing_express';
+
+          if (
+            isUnitPerfTree ||
+            isPricingDeliveryTree ||
+            isPricingStoreTree ||
+            isPricingExpressTree
+          ) {
+            const isExpanded = isUnitPerfTree
+              ? expandedUnitPerf
+              : isPricingDeliveryTree
+                ? expandedCmvTrees.pricing_delivery
+                : isPricingStoreTree
+                  ? expandedCmvTrees.pricing_store
+                  : expandedCmvTrees.pricing_express;
+
+            const activeTreeStoreId = isUnitPerfTree
+              ? activeUnitPerfStoreId
+              : isPricingDeliveryTree
+                ? activeCmvStoreByTab.pricing_delivery
+                : isPricingStoreTree
+                  ? activeCmvStoreByTab.pricing_store
+                  : activeCmvStoreByTab.pricing_express;
+
+            const allLabel = isUnitPerfTree
+              ? 'Visão Geral (Todas)'
+              : isPricingDeliveryTree
+                ? 'Tabela Base Delivery'
+                : isPricingExpressTree
+                  ? 'Tabela Base Express'
+                  : 'Tabela Base (Todas)';
+
+            return (
+              <div key={sub.id} className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isUnitPerfTree) {
+                      setExpandedUnitPerf((prev) => (subActive ? !prev : true));
+                    } else if (isPricingDeliveryTree) {
+                      setExpandedCmvTrees((prev) => ({
+                        ...prev,
+                        pricing_delivery: subActive ? !prev.pricing_delivery : true,
+                      }));
+                    } else if (isPricingStoreTree) {
+                      setExpandedCmvTrees((prev) => ({
+                        ...prev,
+                        pricing_store: subActive ? !prev.pricing_store : true,
+                      }));
+                    } else {
+                      setExpandedCmvTrees((prev) => ({
+                        ...prev,
+                        pricing_express: subActive ? !prev.pricing_express : true,
+                      }));
+                    }
+                    navigateToSubTab(activeModule, sub.id, false);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2.5 text-left transition ${
+                    subActive
+                      ? 'bg-[#193920] text-white shadow-sm'
+                      : 'text-slate-700 hover:bg-[#F6F8F6] hover:text-slate-900 dark:text-slate-200 dark:hover:bg-[#18261B]'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <SubIcon
+                      className={`h-4 w-4 shrink-0 ${
+                        subActive ? 'text-white' : 'text-slate-400 dark:text-slate-400'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <span className="block truncate text-xs font-semibold">
+                        {sub.label}
+                      </span>
+                      {sub.subtitle && (
+                        <span
+                          className={`block truncate text-[10px] ${
+                            subActive ? 'text-emerald-100/85' : 'text-slate-400'
+                          }`}
+                        >
+                          {sub.subtitle}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {isExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                  )}
+                </button>
+
+                {isExpanded && (
+                  <div className="ml-3.5 space-y-0.5 border-l border-[#E2E7E2] pl-2.5 dark:border-[#223125]">
+                    {(isFullAdmin || currentUser.allStores) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isUnitPerfTree) {
+                            setActiveUnitPerfStoreId('all');
+                          } else if (isPricingDeliveryTree) {
+                            setActiveCmvStoreByTab((prev) => ({
+                              ...prev,
+                              pricing_delivery: 'all',
+                            }));
+                          } else if (isPricingStoreTree) {
+                            setActiveCmvStoreByTab((prev) => ({
+                              ...prev,
+                              pricing_store: 'all',
+                            }));
+                          } else {
+                            setActiveCmvStoreByTab((prev) => ({
+                              ...prev,
+                              pricing_express: 'all',
+                            }));
+                          }
+                          navigateToSubTab(activeModule, sub.id, isMobile);
+                        }}
+                        className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition ${
+                          subActive && activeTreeStoreId === 'all'
+                            ? 'bg-[#EBF3EC] font-semibold text-[#193920] dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'font-medium text-slate-600 hover:bg-[#F6F8F6] hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#18261B]'
+                        }`}
+                      >
+                        <Layers className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                        <span className="truncate">{allLabel}</span>
+                      </button>
+                    )}
+
+                    {accessibleStores.map((st) => {
+                      const isStoreActive = subActive && activeTreeStoreId === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => {
+                            if (isUnitPerfTree) {
+                              setActiveUnitPerfStoreId(st.id);
+                            } else if (isPricingDeliveryTree) {
+                              setActiveCmvStoreByTab((prev) => ({
+                                ...prev,
+                                pricing_delivery: st.id,
+                              }));
+                            } else if (isPricingStoreTree) {
+                              setActiveCmvStoreByTab((prev) => ({
+                                ...prev,
+                                pricing_store: st.id,
+                              }));
+                            } else {
+                              setActiveCmvStoreByTab((prev) => ({
+                                ...prev,
+                                pricing_express: st.id,
+                              }));
+                            }
+                            navigateToSubTab(activeModule, sub.id, isMobile);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition ${
+                            isStoreActive
+                              ? 'bg-[#EBF3EC] font-semibold text-[#193920] dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'font-medium text-slate-600 hover:bg-[#F6F8F6] hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#18261B]'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <Store className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                            <span className="truncate">{st.name}</span>
+                          </span>
+                          {!st.active && (
+                            <span className="text-[9px] font-medium text-slate-400">
+                              Enc.
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          return (
+            <button
+              key={sub.id}
+              type="button"
+              onClick={() => navigateToSubTab(activeModule, sub.id, isMobile)}
+              className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2.5 text-left transition ${
+                subActive
+                  ? 'bg-[#193920] text-white shadow-sm'
+                  : 'text-slate-700 hover:bg-[#F6F8F6] hover:text-slate-900 dark:text-slate-200 dark:hover:bg-[#18261B]'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <SubIcon
+                  className={`h-4 w-4 shrink-0 ${
+                    subActive ? 'text-white' : 'text-slate-400 dark:text-slate-400'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <span className="block truncate text-xs font-semibold">
+                    {sub.label}
+                  </span>
+                  {sub.subtitle && (
+                    <span
+                      className={`block truncate text-[10px] ${
+                        subActive ? 'text-emerald-100/85' : 'text-slate-400'
+                      }`}
+                    >
+                      {sub.subtitle}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {invoiceBadgeCount > 0 && (
+                <span
+                  className={`font-mono text-[11px] font-bold tabular-nums ${
+                    subActive
+                      ? 'text-emerald-200'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {invoiceBadgeCount}
+                </span>
+              )}
+            </button>
+          );
+        })
+      )}
 
       {isFullAdmin && (
         <div className="mt-3 border-t border-[#E2E7E2] pt-3 dark:border-[#223125]">
@@ -557,9 +1017,30 @@ function CrepelocksApp() {
               const contextStore =
                 activeModule === 'invoices' && activeSubTabs.invoices !== 'all'
                   ? stores.find((s) => s.id === activeSubTabs.invoices)
-                  : selectedStoreId !== 'all'
-                    ? stores.find((s) => s.id === selectedStoreId)
-                    : undefined;
+                  : activeModule === 'store_ops'
+                    ? stores.find((s) => s.id === activeOpsStoreId)
+                    : activeModule === 'executive' &&
+                        activeSubTabs.executive === 'unit_performance' &&
+                        activeUnitPerfStoreId !== 'all'
+                      ? stores.find((s) => s.id === activeUnitPerfStoreId)
+                      : activeModule === 'cmv' &&
+                          (activeSubTabs.cmv === 'pricing_delivery' ||
+                            activeSubTabs.cmv === 'pricing_store' ||
+                            activeSubTabs.cmv === 'pricing_express') &&
+                          activeCmvStoreByTab[activeSubTabs.cmv] !== 'all'
+                        ? stores.find(
+                            (s) =>
+                              s.id ===
+                              activeCmvStoreByTab[
+                                activeSubTabs.cmv as
+                                  | 'pricing_delivery'
+                                  | 'pricing_store'
+                                  | 'pricing_express'
+                              ],
+                          )
+                        : selectedStoreId !== 'all'
+                          ? stores.find((s) => s.id === selectedStoreId)
+                          : undefined;
               openStoreModal(contextStore);
               if (isMobile) setMobileMenuOpen(false);
             }}
@@ -730,23 +1211,25 @@ function CrepelocksApp() {
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0">
-              <div className="flex items-center gap-2 rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1.5 dark:border-[#223125] dark:bg-[#0B120D]">
-                <Building2 className="h-3.5 w-3.5 text-[#193920] dark:text-emerald-400" />
-                <select
-                  value={selectedStoreId}
-                  onChange={(e) => setSelectedStoreId(e.target.value)}
-                  className="bg-transparent text-xs font-medium text-slate-800 outline-none dark:text-slate-200"
-                >
-                  {(isFullAdmin || currentUser.allStores) && (
-                    <option value="all">Todas as Lojas</option>
-                  )}
-                  {accessibleStores.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {!hasSidebarStoreTree && activeModule !== 'governance' && (
+                <div className="flex items-center gap-2 rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1.5 dark:border-[#223125] dark:bg-[#0B120D]">
+                  <Building2 className="h-3.5 w-3.5 text-[#193920] dark:text-emerald-400" />
+                  <select
+                    value={selectedStoreId}
+                    onChange={(e) => setSelectedStoreId(e.target.value)}
+                    className="bg-transparent text-xs font-medium text-slate-800 outline-none dark:text-slate-200"
+                  >
+                    {(isFullAdmin || currentUser.allStores) && (
+                      <option value="all">Todas as Lojas</option>
+                    )}
+                    {accessibleStores.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <PWAInstallButton />
 
@@ -767,15 +1250,29 @@ function CrepelocksApp() {
               <span className="font-semibold text-[#193920] dark:text-emerald-400">
                 {activeNavMeta.label}
               </span>
+              {activeModule === 'store_ops' && activeOpsStoreMeta && (
+                <>
+                  <span aria-hidden="true">/</span>
+                  <span className="truncate font-medium text-slate-700 dark:text-slate-300">
+                    {activeOpsStoreMeta.name}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">/</span>
               <span className="truncate font-medium text-slate-800 dark:text-slate-200">
                 {currentSubTabMeta.label}
               </span>
+              {hasSidebarStoreTree && activeModule !== 'store_ops' && activeModule !== 'invoices' && (
+                <>
+                  <span aria-hidden="true">/</span>
+                  <span className="truncate font-medium text-[#193920] dark:text-emerald-400">
+                    {activeContextStoreLabel}
+                  </span>
+                </>
+              )}
             </div>
             <span className="hidden sm:inline text-[11px] text-slate-400">
-              {selectedStoreId === 'all'
-                ? `${accessibleStores.length} lojas no escopo`
-                : stores.find((s) => s.id === selectedStoreId)?.name || selectedStoreId}
+              {activeContextStoreLabel}
             </span>
           </div>
         </header>
@@ -797,6 +1294,8 @@ function CrepelocksApp() {
                 <ExecutiveNetworkView
                   stores={accessibleStores}
                   selectedStoreId={selectedStoreId}
+                  activeUnitPerfStoreId={activeUnitPerfStoreId}
+                  onUnitPerfStoreChange={setActiveUnitPerfStoreId}
                   monthlySales={monthlySales}
                   ingredients={ingredients}
                   cmvCategories={cmvCategories}
@@ -834,6 +1333,13 @@ function CrepelocksApp() {
                 <StoreOperationsView
                   stores={accessibleStores}
                   selectedStoreId={selectedStoreId}
+                  activeStoreId={activeOpsStoreId}
+                  onStoreChange={(id) => {
+                    setActiveOpsStoreId(id);
+                    setExpandedOpsStores((prev) => ({ ...prev, [id]: true }));
+                  }}
+                  valuationEnabled={isValuationEnabledForStore(activeOpsStoreId)}
+                  onEnableValuation={() => enableValuationForStore(activeOpsStoreId)}
                   tasks={tasks}
                   payments={payments}
                   inventoryPeriods={inventoryPeriods}
@@ -858,6 +1364,15 @@ function CrepelocksApp() {
                 <CmvEngineeringView
                   stores={accessibleStores}
                   selectedStoreId={selectedStoreId}
+                  activeStoreId={
+                    activeSubTabs.cmv === 'pricing_delivery'
+                      ? activeCmvStoreByTab.pricing_delivery
+                      : activeSubTabs.cmv === 'pricing_store'
+                        ? activeCmvStoreByTab.pricing_store
+                        : activeSubTabs.cmv === 'pricing_express'
+                          ? activeCmvStoreByTab.pricing_express
+                          : undefined
+                  }
                   ingredients={ingredients}
                   subRecipes={subRecipes}
                   products={products}
@@ -872,6 +1387,11 @@ function CrepelocksApp() {
                     setActiveSubTabs((prev) => ({ ...prev, cmv: sub }))
                   }
                   onOpenStoreModal={openStoreModal}
+                  onOpenMigrationTab={
+                    canViewModule(currentUser, 'governance')
+                      ? () => navigateToSubTab('governance', 'migration', false)
+                      : undefined
+                  }
                 />
               )}
 
@@ -924,6 +1444,20 @@ function CrepelocksApp() {
         onStoreSaved={(saved) => {
           if (activeModule === 'invoices') {
             setActiveSubTabs((prev) => ({ ...prev, invoices: saved.id }));
+          } else if (activeModule === 'store_ops') {
+            setActiveOpsStoreId(saved.id);
+            setExpandedOpsStores((prev) => ({ ...prev, [saved.id]: true }));
+          } else if (activeModule === 'executive' && activeSubTabs.executive === 'unit_performance') {
+            setActiveUnitPerfStoreId(saved.id);
+            setExpandedUnitPerf(true);
+          } else if (activeModule === 'cmv') {
+            if (activeSubTabs.cmv === 'pricing_store') {
+              setActiveCmvStoreByTab((prev) => ({ ...prev, pricing_store: saved.id }));
+              setExpandedCmvTrees((prev) => ({ ...prev, pricing_store: true }));
+            } else if (activeSubTabs.cmv === 'pricing_express') {
+              setActiveCmvStoreByTab((prev) => ({ ...prev, pricing_express: saved.id }));
+              setExpandedCmvTrees((prev) => ({ ...prev, pricing_express: true }));
+            }
           }
         }}
       />
