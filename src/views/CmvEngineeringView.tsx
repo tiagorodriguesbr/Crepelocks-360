@@ -209,7 +209,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     if (activeStoreFilter && ing.storeCostOverrides?.[activeStoreFilter] !== undefined) {
       return ing.storeCostOverrides[activeStoreFilter];
     }
-    if (ing.storeCostManual !== undefined && ing.storeCostManual !== null) {
+    if (
+      ing.storeCostManual !== undefined &&
+      ing.storeCostManual !== null &&
+      ing.storeCostManual > 0
+    ) {
       return ing.storeCostManual;
     }
     return ing.costPerKg;
@@ -355,15 +359,21 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [cmvCategories, ingredients]);
 
-  // Effective ingredients reflecting active store override (or global manual cost)
+  // Effective ingredients reflecting active store override (or global manual cost) and normalized base cost
   const effectiveIngredients = useMemo(() => {
     return ingredients.map((ing) => {
       const effCostKg = getEffectiveIngredientPurchaseCost(ing);
-      if (effCostKg === ing.costPerKg) return ing;
+      const effUnitCost = getBaseUnitCost(effCostKg, ing.unit);
+      if (
+        effCostKg === ing.costPerKg &&
+        Math.abs((ing.cost || 0) - effUnitCost) < 1e-6
+      ) {
+        return ing;
+      }
       return {
         ...ing,
         costPerKg: effCostKg,
-        cost: getBaseUnitCost(effCostKg, ing.unit),
+        cost: effUnitCost,
       };
     });
   }, [ingredients, activeStoreFilter]);
@@ -974,6 +984,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const [ingCostKg, setIngCostKg] = useState('');
   const [ingLossPct, setIngLossPct] = useState('0');
   const [ingSupplier, setIngSupplier] = useState('');
+  const [ingClearStoreOverrides, setIngClearStoreOverrides] = useState(true);
 
   const openIngEditor = (ing?: IngredientRecord) => {
     setEditingIng(ing || null);
@@ -985,6 +996,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setIngCostKg(ing ? String(getEffectiveIngredientPurchaseCost(ing)) : '');
     setIngLossPct(ing?.lossFactor ? String(Math.round(ing.lossFactor * 100)) : '0');
     setIngSupplier(ing?.supplier || '');
+    setIngClearStoreOverrides(true);
     setShowIngModal(true);
   };
 
@@ -1001,6 +1013,86 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     }
   };
 
+  const cascadeCatalogCostsToDb = async (
+    mergedIngredients: IngredientRecord[],
+    now: string,
+    includeSubRecipes = true,
+  ): Promise<{ subsUpdated: number; prodsUpdated: number }> => {
+    const normalizedIngs = mergedIngredients.map((ing) => {
+      const eff =
+        ing.storeCostManual !== undefined &&
+        ing.storeCostManual !== null &&
+        ing.storeCostManual > 0
+          ? ing.storeCostManual
+          : ing.costPerKg;
+      return {
+        ...ing,
+        costPerKg: eff,
+        cost: getBaseUnitCost(eff, ing.unit),
+      };
+    });
+
+    const nextSubsAll = subRecipes.map((sr) =>
+      computeSubRecipeMetrics(sr, normalizedIngs, subRecipes),
+    );
+    const changedSubs: SubRecipeRecord[] = [];
+    if (includeSubRecipes) {
+      nextSubsAll.forEach((nextSr, i) => {
+        const prevSr = subRecipes[i];
+        if (
+          Math.abs((prevSr.totalCost || 0) - nextSr.totalCost) >= 0.01 ||
+          Math.abs((prevSr.costPerUnit || 0) - nextSr.costPerUnit) >= 1e-5
+        ) {
+          changedSubs.push({ ...nextSr, updatedAt: now });
+        }
+      });
+      if (changedSubs.length > 0) {
+        await upsertBatchRecords('subrecipes', changedSubs);
+      }
+    }
+
+    const changedProds: ProductRecipeRecord[] = [];
+    for (const p of products) {
+      if (!p.items || p.items.length === 0) continue;
+      const summary = computeProductCostSummary(
+        p,
+        normalizedIngs,
+        nextSubsAll,
+        cmvSettings,
+        undefined,
+        products,
+      );
+      let anyChanged = false;
+      const nextItems = summary.resolvedItems.map(({ item, resolved }) => {
+        const nextCost = resolved.totalCost;
+        const nextId =
+          (resolved.matchedType === 'ingredient' || resolved.matchedType === 'subrecipe') &&
+          resolved.matchedId
+            ? resolved.matchedId
+            : item.ingredientId;
+        if (
+          Math.abs((item.cost || 0) - nextCost) >= 0.01 ||
+          (nextId && nextId !== item.ingredientId)
+        ) {
+          anyChanged = true;
+        }
+        return {
+          ...item,
+          ingredientId: nextId,
+          cost: nextCost,
+        };
+      });
+      if (anyChanged) {
+        changedProds.push({ ...p, items: nextItems, updatedAt: now });
+      }
+    }
+    if (changedProds.length > 0) {
+      await upsertBatchRecords('products', changedProds);
+    }
+
+    return { subsUpdated: changedSubs.length, prodsUpdated: changedProds.length };
+  };
+
   const handleSaveIngredient = async (e: React.FormEvent) => {
     e.preventDefault();
     const enteredCostPerKg = Number(ingCostKg.replace(',', '.')) || 0;
@@ -1011,12 +1103,20 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     const baseCost = getBaseUnitCost(nextGlobalCostPerKg, ingUnit);
     const nextOverrides = isStoreOverrideMode
       ? { ...(editingIng?.storeCostOverrides || {}), [activeStoreFilter!]: enteredCostPerKg }
-      : editingIng?.storeCostOverrides;
+      : ingClearStoreOverrides
+        ? {}
+        : editingIng?.storeCostOverrides;
 
     const currentYm = now.slice(0, 7);
     const nextPrices = { ...(editingIng?.prices || {}) };
     if (!isStoreOverrideMode && nextGlobalCostPerKg > 0) {
-      if (!editingIng || nextGlobalCostPerKg !== editingIng.costPerKg || Object.keys(nextPrices).length === 0) {
+      const prevEffective = editingIng ? getEffectiveIngredientPurchaseCost(editingIng) : 0;
+      if (
+        !editingIng ||
+        nextGlobalCostPerKg !== editingIng.costPerKg ||
+        nextGlobalCostPerKg !== prevEffective ||
+        Object.keys(nextPrices).length === 0
+      ) {
         nextPrices[currentYm] = nextGlobalCostPerKg;
       }
     }
@@ -1037,7 +1137,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       minStock: editingIng?.minStock,
       supplier: ingSupplier.trim() || undefined,
       prices: nextPrices,
-      storeCostManual: editingIng?.storeCostManual,
+      storeCostManual: isStoreOverrideMode ? editingIng?.storeCostManual ?? null : null,
       storeCostOverrides: nextOverrides,
       updatedAt: now,
     };
@@ -1051,9 +1151,21 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       details: `${isStoreOverrideMode ? `Override ${activeStoreFilter}: ` : 'Global: '}${formatBRL(enteredCostPerKg)}/${record.unit} · Perda: ${(lossFactor * 100).toFixed(0)}%`,
       storeId: activeStoreFilter,
     });
+
+    let cascadeNote = '';
+    if (!isStoreOverrideMode) {
+      const mergedIngredients = editingIng
+        ? ingredients.map((i) => (i.id === record.id ? record : i))
+        : [...ingredients, record];
+      const { subsUpdated, prodsUpdated } = await cascadeCatalogCostsToDb(mergedIngredients, now, true);
+      if (subsUpdated > 0 || prodsUpdated > 0) {
+        cascadeNote = ` · ${prodsUpdated} ficha(s) e ${subsUpdated} sub-receita(s) recalculadas`;
+      }
+    }
+
     setShowIngModal(false);
     flashToast(
-      `Insumo "${record.name}" atualizado${isStoreOverrideMode ? ` na unidade ${activeStoreLabel}` : ''}.`,
+      `Insumo "${record.name}" atualizado${isStoreOverrideMode ? ` na unidade ${activeStoreLabel}` : ''}${cascadeNote}.`,
     );
   };
 
@@ -1070,12 +1182,15 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     const mult = 1 + pct / 100;
     return ingredients
       .filter((i) => reajusteCat === 'all' || i.category === reajusteCat)
-      .map((ing) => ({
-        ing,
-        selected: !reajusteExcludedIds.has(ing.id),
-        nextCostPerKg: Number((ing.costPerKg * mult).toFixed(2)),
-      }));
-  }, [ingredients, reajusteCat, reajustePct, reajusteExcludedIds]);
+      .map((ing) => {
+        const currentPurchase = getEffectiveIngredientPurchaseCost(ing);
+        return {
+          ing,
+          selected: !reajusteExcludedIds.has(ing.id),
+          nextCostPerKg: Number((currentPurchase * mult).toFixed(2)),
+        };
+      });
+  }, [ingredients, reajusteCat, reajustePct, reajusteExcludedIds, activeStoreFilter]);
 
   const handleApplyBatchReajuste = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1085,10 +1200,13 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setReajusteBusy(true);
     try {
       const now = new Date().toISOString();
+      const currentYm = now.slice(0, 7);
       const updatedIngredients: IngredientRecord[] = targets.map(({ ing, nextCostPerKg }) => ({
         ...ing,
         costPerKg: nextCostPerKg,
         cost: getBaseUnitCost(nextCostPerKg, ing.unit),
+        storeCostManual: null,
+        prices: { ...(ing.prices || {}), [currentYm]: nextCostPerKg },
         updatedAt: now,
       }));
 
@@ -1102,18 +1220,18 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         details: `${updatedIngredients.length} insumos ajustados em ${pct > 0 ? '+' : ''}${pct}%`,
       });
 
-      if (cascadeSubsOnReajuste && subRecipes.length > 0) {
-        const updatedMap = new Map(updatedIngredients.map((i) => [i.id, i]));
-        const mergedIngredients = ingredients.map((i) => updatedMap.get(i.id) || i);
-        const updatedSubs = subRecipes.map((sr) => ({
-          ...computeSubRecipeMetrics(sr, mergedIngredients, subRecipes),
-          updatedAt: now,
-        }));
-        await upsertBatchRecords('subrecipes', updatedSubs);
-      }
+      const updatedMap = new Map(updatedIngredients.map((i) => [i.id, i]));
+      const mergedIngredients = ingredients.map((i) => updatedMap.get(i.id) || i);
+      const { prodsUpdated } = await cascadeCatalogCostsToDb(
+        mergedIngredients,
+        now,
+        cascadeSubsOnReajuste,
+      );
 
       setShowBatchReajuste(false);
-      flashToast(`${updatedIngredients.length} insumo(s) reajustados em ${pct > 0 ? '+' : ''}${pct}%.`);
+      flashToast(
+        `${updatedIngredients.length} insumo(s) reajustados em ${pct > 0 ? '+' : ''}${pct}%${prodsUpdated > 0 ? ` e ${prodsUpdated} ficha(s) recalculadas` : ''}.`,
+      );
     } finally {
       setReajusteBusy(false);
     }
@@ -1398,6 +1516,27 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setRelinkSearch('');
   };
 
+  const handleUpdateRecipeItemWeight = (idx: number, rawVal: string, isFallback: boolean) => {
+    const nextWeight = Math.max(0, Number(rawVal.replace(',', '.')) || 0);
+    setPItems((prev) =>
+      prev.map((it, i) => {
+        if (i !== idx) return it;
+        const nextCost =
+          isFallback && it.weight > 0
+            ? Number(((it.cost || 0) * (nextWeight / it.weight)).toFixed(2))
+            : it.cost;
+        return { ...it, weight: nextWeight, cost: nextCost };
+      }),
+    );
+  };
+
+  const handleUpdateRecipeItemChannel = (
+    idx: number,
+    channel: 'all' | 'loja' | 'delivery' | 'express',
+  ) => {
+    setPItems((prev) => prev.map((it, i) => (i === idx ? { ...it, channel } : it)));
+  };
+
   const handleAddPkgItem = () => {
     if (!addPkgName.trim()) return;
     setPPkgItems((prev) => [
@@ -1467,6 +1606,22 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     const comboValNum = Math.max(0, Number(pComboDiscountValue.replace(',', '.')) || 0);
     const now = new Date().toISOString();
 
+    const syncedItems: RecipeItemRecord[] = draftProductSummary.resolvedItems.map(
+      ({ item, resolved }) => ({
+        ...item,
+        ingredientId:
+          (resolved.matchedType === 'ingredient' || resolved.matchedType === 'subrecipe') &&
+          resolved.matchedId
+            ? resolved.matchedId
+            : item.ingredientId,
+        productId:
+          resolved.matchedType === 'product' && resolved.matchedId
+            ? resolved.matchedId
+            : item.productId,
+        cost: resolved.totalCost,
+      }),
+    );
+
     let record: ProductRecipeRecord;
     if (editingProd && activeStoreFilter) {
       record = {
@@ -1474,7 +1629,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         name: pName.trim(),
         classification: pClass.trim(),
         category: pCat.trim(),
-        items: pItems,
+        items: syncedItems,
         packagingItems: pPkgItems,
         targetMarkup: Number(pTargetMarkup.replace(',', '.')) || cmvSettings.cards.store.markupDivisor,
         storeMarkupKey: pStoreMarkupKey,
@@ -1502,7 +1657,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         name: pName.trim(),
         classification: pClass.trim() || 'Crepe',
         category: pCat.trim() || 'Classicos',
-        items: pItems,
+        items: syncedItems,
         packagingItems: pPkgItems,
         storePrice: storePriceNum,
         ifoodPrice: ifoodPriceNum,
@@ -1711,8 +1866,8 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       items: subItems,
       updatedAt: '',
     };
-    return computeSubRecipeMetrics(tempSub, ingredients, subRecipes);
-  }, [editingSub, subName, subCat, subUnit, subPesoBruto, subPerdaGrama, subRendimento, subItems, ingredients, subRecipes]);
+    return computeSubRecipeMetrics(tempSub, effectiveIngredients, effectiveSubRecipes);
+  }, [editingSub, subName, subCat, subUnit, subPesoBruto, subPerdaGrama, subRendimento, subItems, effectiveIngredients, effectiveSubRecipes]);
 
   const handleSaveSubRecipe = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1736,7 +1891,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       updatedAt: now,
     };
 
-    const computed = computeSubRecipeMetrics(baseSub, ingredients, subRecipes);
+    const computed = computeSubRecipeMetrics(baseSub, effectiveIngredients, effectiveSubRecipes);
     await upsertDocRecord('subrecipes', computed, {
       actorEmail: currentUser.email,
       actorName: currentUser.name,
@@ -3672,6 +3827,12 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                     const hasStoreOv = Boolean(
                       activeStoreFilter && ing.storeCostOverrides?.[activeStoreFilter] !== undefined,
                     );
+                    const hasManualCost = Boolean(
+                      !hasStoreOv &&
+                        ing.storeCostManual !== undefined &&
+                        ing.storeCostManual !== null &&
+                        ing.storeCostManual > 0,
+                    );
                     return (
                       <tr key={ing.id} className="hover:bg-[#F6F8F6]/60 dark:hover:bg-[#18261B]/40">
                         <td className="px-4 py-3">
@@ -3687,6 +3848,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                           {hasStoreOv && (
                             <span className="ml-1.5 rounded bg-emerald-100 px-1 py-0.5 text-[10px] text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
                               Loja
+                            </span>
+                          )}
+                          {hasManualCost && (
+                            <span className="ml-1.5 rounded bg-amber-100 px-1 py-0.5 text-[10px] text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                              Manual
                             </span>
                           )}
                         </td>
@@ -3831,7 +3997,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-[#E2E7E2] dark:divide-[#223125]">
                   {filteredSubRecipes.map((sub) => {
-                    const liveSub = computeSubRecipeMetrics(sub, effectiveIngredients, subRecipes);
+                    const liveSub = computeSubRecipeMetrics(sub, effectiveIngredients, effectiveSubRecipes);
                     const subKey = normalizeIngredientKey(sub.name);
                     const linkedCount = products.filter((p) => {
                       const summary = productSummaries.get(p.id);
@@ -4734,6 +4900,24 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 onChange={(e) => setIngSupplier(e.target.value)}
                 className="w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 text-sm dark:border-[#223125] dark:bg-[#0B120D]"
               />
+
+              {editingIng &&
+                !activeStoreFilter &&
+                editingIng.storeCostOverrides &&
+                Object.keys(editingIng.storeCostOverrides).length > 0 && (
+                  <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                    <input
+                      type="checkbox"
+                      checked={ingClearStoreOverrides}
+                      onChange={(e) => setIngClearStoreOverrides(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      Aplicar este novo custo em todas as lojas (remove custo exclusivo de{' '}
+                      {Object.keys(editingIng.storeCostOverrides).length} unidade(s))
+                    </span>
+                  </label>
+                )}
             </div>
             <div className="mt-5 flex justify-end gap-2">
               <button
@@ -5263,8 +5447,8 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                             </div>
                           )}
                         </div>
-                        <div className="flex items-center gap-3 font-mono tabular-nums">
-                          {resolved.matchedType === 'fallback' && linkingIdx !== idx && (
+                        <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
+                          {linkingIdx !== idx && (
                             <button
                               type="button"
                               onClick={() => {
@@ -5273,13 +5457,46 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                               }}
                               className="font-sans text-[11px] font-semibold text-[#193920] hover:underline dark:text-emerald-400"
                             >
-                              Vincular
+                              {resolved.matchedType === 'fallback' ? 'Vincular' : 'Trocar'}
                             </button>
                           )}
-                          <span>
-                            {it.weight} {it.unit}
+                          <select
+                            aria-label={`Canal de ${it.ingredientName}`}
+                            value={it.channel || 'all'}
+                            onChange={(e) =>
+                              handleUpdateRecipeItemChannel(
+                                idx,
+                                e.target.value as 'all' | 'loja' | 'delivery' | 'express',
+                              )
+                            }
+                            className="rounded border border-[#E2E7E2] bg-white px-1.5 py-1 font-sans text-[11px] text-slate-600 dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-300"
+                          >
+                            <option value="all">Todos</option>
+                            <option value="loja">Loja</option>
+                            <option value="delivery">Delivery</option>
+                            <option value="express">Express</option>
+                          </select>
+                          <div className="inline-flex items-center gap-1">
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0"
+                              aria-label={`Peso de ${it.ingredientName}`}
+                              value={it.weight}
+                              onChange={(e) =>
+                                handleUpdateRecipeItemWeight(
+                                  idx,
+                                  e.target.value,
+                                  resolved.matchedType === 'fallback',
+                                )
+                              }
+                              className="w-20 rounded border border-[#E2E7E2] bg-white px-2 py-1 text-right font-mono text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
+                            />
+                            <span className="text-[11px] text-slate-500">{it.unit}</span>
+                          </div>
+                          <span className="min-w-[68px] text-right font-semibold">
+                            {formatBRL(resolved.totalCost)}
                           </span>
-                          <span className="font-semibold">{formatBRL(resolved.totalCost)}</span>
                           <button
                             type="button"
                             onClick={() =>
@@ -5617,11 +5834,29 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                               <span className="text-[11px] text-slate-400">· custo base</span>
                             )}
                         </span>
-                        <div className="flex items-center gap-3 font-mono tabular-nums">
-                          <span>
-                            {it.quantity} {it.unit}
+                        <div className="flex items-center gap-2 font-mono tabular-nums">
+                          <div className="inline-flex items-center gap-1">
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0"
+                              aria-label={`Quantidade de ${it.ingredientName}`}
+                              value={it.quantity}
+                              onChange={(e) => {
+                                const nextQty = Math.max(0, Number(e.target.value.replace(',', '.')) || 0);
+                                setSubItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, quantity: nextQty } : row,
+                                  ),
+                                );
+                              }}
+                              className="w-20 rounded border border-[#E2E7E2] bg-white px-2 py-1 text-right font-mono text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
+                            />
+                            <span className="text-[11px] text-slate-500">{it.unit}</span>
+                          </div>
+                          <span className="min-w-[68px] text-right font-semibold">
+                            {formatBRL(it.cost)}
                           </span>
-                          <span className="font-semibold">{formatBRL(it.cost)}</span>
                           <button
                             type="button"
                             onClick={() =>

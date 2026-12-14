@@ -1108,6 +1108,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
         prices: nextPrices,
         costPerKg: latestPrice,
         cost: baseCost,
+        storeCostManual: null,
         updatedAt: new Date().toISOString(),
       },
       {

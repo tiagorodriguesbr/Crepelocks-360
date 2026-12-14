@@ -60,42 +60,55 @@ const RECIPE_ITEM_ALIASES: Record<string, string> = {
   'milho verde': 'milho verde conserva',
 };
 
-const MASS_UNITS = new Set(['g', 'gr', 'kg']);
-const VOL_UNITS = new Set(['ml', 'l', 'lt']);
+const MASS_UNITS = new Set(['g', 'gr', 'grs', 'grama', 'gramas', 'kg', 'kilo', 'quilo']);
+const VOL_UNITS = new Set(['ml', 'l', 'lt', 'lts', 'litro', 'litros']);
 const DISCRETE_UNITS = new Set([
   'un',
   'und',
   'unid',
   'unidade',
+  'unidades',
   'lata',
   'garrafa',
   'cx',
+  'caixa',
   'pct',
+  'pacote',
   'maco',
   'bag',
   'bisnaga',
+  'sache',
+  'pote',
+  'frasco',
 ]);
+
+function normalizeUnitToken(raw: string): string {
+  const u = normalizeIngredientKey(raw || 'g');
+  if (u === 'gr' || u === 'grs' || u === 'grama' || u === 'gramas') return 'g';
+  if (u === 'kilo' || u === 'quilo') return 'kg';
+  if (u === 'lt' || u === 'lts' || u === 'litro' || u === 'litros') return 'l';
+  return u;
+}
 
 export function resolveRecipeUnitMultiplier(
   itemUnitRaw: string,
   sourceUnitRaw: string,
 ): number | null {
-  const itemU = normalizeIngredientKey(itemUnitRaw || 'g');
-  const srcU = normalizeIngredientKey(sourceUnitRaw || 'g');
+  const itemU = normalizeUnitToken(itemUnitRaw || 'g');
+  const srcU = normalizeUnitToken(sourceUnitRaw || 'g');
 
   if (itemU === srcU) return 1;
-  if ((itemU === 'g' || itemU === 'gr') && (srcU === 'g' || srcU === 'gr')) return 1;
-  if (itemU === 'kg' && (srcU === 'g' || srcU === 'gr')) return 1000;
-  if ((itemU === 'g' || itemU === 'gr') && srcU === 'kg') return 0.001;
-  if ((itemU === 'l' || itemU === 'lt') && srcU === 'ml') return 1000;
-  if (itemU === 'ml' && (srcU === 'l' || srcU === 'lt')) return 0.001;
+  if (itemU === 'kg' && srcU === 'g') return 1000;
+  if (itemU === 'g' && srcU === 'kg') return 0.001;
+  if (itemU === 'l' && srcU === 'ml') return 1000;
+  if (itemU === 'ml' && srcU === 'l') return 0.001;
 
   if (
     (MASS_UNITS.has(itemU) || VOL_UNITS.has(itemU)) &&
     (MASS_UNITS.has(srcU) || VOL_UNITS.has(srcU))
   ) {
-    const itemLarge = itemU === 'kg' || itemU === 'l' || itemU === 'lt';
-    const srcLarge = srcU === 'kg' || srcU === 'l' || srcU === 'lt';
+    const itemLarge = itemU === 'kg' || itemU === 'l';
+    const srcLarge = srcU === 'kg' || srcU === 'l';
     if (itemLarge === srcLarge) return 1;
     return itemLarge ? 1000 : 0.001;
   }
@@ -443,13 +456,19 @@ export function computeProductCostSummary(
 
   for (const item of product.items || []) {
     let resolved: ResolvedLineCost;
+    let storeLineCost: number | null = null;
+    let deliveryLineCost: number | null = null;
+    let expressLineCost: number | null = null;
 
-    if (
-      item.itemType === 'product' &&
-      item.productId &&
-      !nextVisited.has(item.productId)
-    ) {
-      const refProd = allProducts.find((p) => p.id === item.productId);
+    if (item.itemType === 'product') {
+      const refKey = normalizeIngredientKey(item.ingredientName);
+      const refProd =
+        (item.productId
+          ? allProducts.find((p) => p.id === item.productId && !nextVisited.has(p.id))
+          : undefined) ||
+        allProducts.find(
+          (p) => !nextVisited.has(p.id) && normalizeIngredientKey(p.name) === refKey,
+        );
       if (refProd) {
         const subProdSummary = computeProductCostSummary(
           refProd,
@@ -461,9 +480,12 @@ export function computeProductCostSummary(
           nextVisited,
         );
         const qty = item.weight > 0 ? item.weight : 1;
+        storeLineCost = Number((qty * subProdSummary.storeItemsCost).toFixed(2));
+        deliveryLineCost = Number((qty * subProdSummary.deliveryItemsCost).toFixed(2));
+        expressLineCost = Number((qty * subProdSummary.expressItemsCost).toFixed(2));
         const unitCost = subProdSummary.storeItemsCost;
         resolved = {
-          totalCost: Number((qty * unitCost).toFixed(2)),
+          totalCost: storeLineCost,
           unitCost,
           matchedType: 'product',
           matchedId: refProd.id,
@@ -504,9 +526,13 @@ export function computeProductCostSummary(
     resolvedItems.push({ item, resolved });
 
     const ch = item.channel || 'all';
-    if (ch === 'all' || ch === 'loja') storeItemsCost += resolved.totalCost;
-    if (ch === 'all' || ch === 'delivery') deliveryItemsCost += resolved.totalCost;
-    if (ch === 'all' || ch === 'express') expressItemsCost += resolved.totalCost;
+    if (ch === 'all' || ch === 'loja') storeItemsCost += storeLineCost ?? resolved.totalCost;
+    if (ch === 'all' || ch === 'delivery') {
+      deliveryItemsCost += deliveryLineCost ?? resolved.totalCost;
+    }
+    if (ch === 'all' || ch === 'express') {
+      expressItemsCost += expressLineCost ?? resolved.totalCost;
+    }
   }
 
   const pkgs = product.packagingItems || [];
