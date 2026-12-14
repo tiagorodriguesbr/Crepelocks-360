@@ -46,8 +46,9 @@ import {
   commitInspectedBackup,
   downloadUnifiedTemplateExcel,
   getLegacySignedInEmail,
-  inspectBackupFile,
+  inspectBackupFiles,
   LEGACY_FIREBASE_SOURCES,
+  mergeDuplicateStore,
   migrateFromLegacySource,
   signInLegacySourceWithGoogle,
   type BackupCollectionName,
@@ -158,6 +159,15 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [copiedExtractorScript, setCopiedExtractorScript] = useState(false);
   const [copiedExtractorCmd, setCopiedExtractorCmd] = useState(false);
+  const [confirmDeleteUserEmail, setConfirmDeleteUserEmail] = useState<string | null>(null);
+  const [confirmDeleteStoreId, setConfirmDeleteStoreId] = useState<string | null>(null);
+  const [mergingStoreId, setMergingStoreId] = useState<string | null>(null);
+  const [mergeTargetStoreId, setMergeTargetStoreId] = useState<string>('');
+  const [storeBusyId, setStoreBusyId] = useState<string | null>(null);
+  const [storeFeedback, setStoreFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
 
   const currentHostname =
@@ -167,25 +177,6 @@ export const GovernanceAdminView: React.FC<GovernanceAdminViewProps> = ({
 import path from 'node:path';
 import { cert, deleteApp, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-
-const PROJECT_DATABASES = {
-  'coastal-plate-llxdt': [
-    { id: 'ai-studio-c851068d-dbef-4965-9e92-21696494135f', file: 'backup-crepelocks-cmv.json', label: 'Crepelocks-CMV (Precificacao)' },
-    { id: 'ai-studio-planilhafiscalmu-a91dd523-daec-4563-911d-9babe6910def', file: 'backup-notas-web-aistudio.json', label: 'NOTAS-WEB AI Studio' },
-    { id: 'ai-studio-d29d64c8-fc58-4f0c-8982-ee3099432361', file: 'backup-aistudio-anterior.json', label: 'Ambiente Anterior AI Studio' },
-    { id: '(default)', file: 'backup-coastal-default.json', label: 'coastal-plate-llxdt (default)' },
-  ],
-  'executivo-crepelocks': [
-    { id: '(default)', file: 'backup-gestao-crepelocks.json', label: 'Gestao Crepelocks (Rede Executiva)' },
-  ],
-  'stockcrepelocks': [
-    { id: '(default)', file: 'backup-notas-web-stockcrepelocks.json', label: 'NOTAS-WEB Producao (stockcrepelocks)' },
-  ],
-  'tarefas-crepelocks': [
-    { id: 'ai-studio-d66f2262-5512-45ba-9cb9-7318c7d814bc5', file: 'backup-gestao-urca.json', label: 'Gestao Urca (Operacao)' },
-    { id: '(default)', file: 'backup-tarefas-default.json', label: 'tarefas-crepelocks (default)' },
-  ],
-};
 
 function sanitizeValue(val) {
   if (val === null || val === undefined) return val;
@@ -199,36 +190,59 @@ function sanitizeValue(val) {
   return val;
 }
 
-const argFile = process.argv[2];
-const keyFiles = argFile
-  ? [argFile]
-  : fs
-      .readdirSync('.')
-      .filter((f) => f.endsWith('.json') && !f.startsWith('backup-') && f !== 'package.json' && f !== 'package-lock.json')
-      .filter((f) => {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
-          return parsed?.type === 'service_account' && parsed?.project_id;
-        } catch {
-          return false;
-        }
-      });
+const keyFiles = fs
+  .readdirSync('.')
+  .filter((f) => f.endsWith('.json') && !f.startsWith('backup-') && f !== 'package.json' && f !== 'package-lock.json')
+  .filter((f) => {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+      return parsed?.type === 'service_account' && parsed?.project_id;
+    } catch {
+      return false;
+    }
+  });
 
 if (keyFiles.length === 0) {
   console.error('Nenhuma chave privada (.json) do Firebase encontrada nesta pasta.');
   process.exit(1);
 }
 
+const seenProjects = new Set();
+
 for (const keyPath of keyFiles) {
   const serviceAccount = JSON.parse(fs.readFileSync(path.resolve(keyPath), 'utf8'));
   const projectId = serviceAccount.project_id;
+
+  if (seenProjects.has(projectId)) {
+    console.log('\\n[Pulando chave duplicada do mesmo projeto]:', projectId, '(' + keyPath + ')');
+    continue;
+  }
+  seenProjects.add(projectId);
+
   console.log('\\n=== Lendo projeto:', projectId, '(' + keyPath + ') ===');
   const app = initializeApp({ credential: cert(serviceAccount) }, 'exp_' + projectId + '_' + Date.now());
-  const dbs = PROJECT_DATABASES[projectId] || [{ id: '(default)', file: \`backup-\${projectId}.json\`, label: projectId }];
 
-  for (const dbSpec of dbs) {
+  let dbIds = ['(default)'];
+  try {
+    const tokenObj = await app.options.credential.getAccessToken();
+    const res = await fetch(\`https://firestore.googleapis.com/v1/projects/\${projectId}/databases\`, {
+      headers: { Authorization: \`Bearer \${tokenObj.access_token}\` },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.databases) && data.databases.length > 0) {
+        dbIds = data.databases.map((d) => d.name.split('/').pop());
+      }
+    }
+  } catch (e) {
+    console.warn('Aviso ao listar bancos via API, tentando (default):', e?.message || e);
+  }
+
+  console.log('Bancos encontrados:', dbIds.join(', '));
+
+  for (const dbId of dbIds) {
     try {
-      const db = dbSpec.id === '(default)' ? getFirestore(app) : getFirestore(app, dbSpec.id);
+      const db = dbId === '(default)' ? getFirestore(app) : getFirestore(app, dbId);
       const cols = await db.listCollections();
       if (cols.length === 0) continue;
 
@@ -243,20 +257,19 @@ for (const keyPath of keyFiles) {
       }
       if (totalDocs === 0) continue;
 
+      const safeDbSuffix = dbId === '(default)' ? 'default' : dbId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const outFile = \`backup-\${projectId}-\${safeDbSuffix}.json\`;
       const payload = {
         exportedAt: new Date().toISOString(),
         projectId,
-        databaseId: dbSpec.id,
-        label: dbSpec.label,
+        databaseId: dbId,
+        label: \`\${projectId} (\${dbId})\`,
         collections,
       };
-      fs.writeFileSync(dbSpec.file, JSON.stringify(payload, null, 2), 'utf8');
-      console.log('OK ->', dbSpec.file, '| Registros:', totalDocs, '| Colecoes:', Object.keys(collections).join(', '));
+      fs.writeFileSync(outFile, JSON.stringify(payload, null, 2), 'utf8');
+      console.log('OK ->', outFile, '| Registros:', totalDocs, '| Colecoes:', Object.keys(collections).join(', '));
     } catch (err) {
-      const msg = err?.message || String(err);
-      if (!msg.includes('NOT_FOUND') && !msg.includes('does not exist')) {
-        console.warn('Aviso em', dbSpec.id, ':', msg);
-      }
+      console.warn('Erro ao ler banco [' + dbId + ']:', err?.message || err);
     }
   }
   await deleteApp(app);
@@ -677,13 +690,14 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
     }
   };
 
-  const handleInspectBackupFile = async (file: File) => {
+  const handleInspectBackupFiles = async (fileList: File[]) => {
+    if (fileList.length === 0) return;
     setImportErrorMsg(null);
     setSeedingMsg(null);
     setMigratingId('inspect');
     try {
-      const preview = await inspectBackupFile(
-        file,
+      const preview = await inspectBackupFiles(
+        fileList,
         snapshot,
         currentUser.email,
       );
@@ -700,10 +714,11 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
       }
       setStoreIdMapping(initialMap);
     } catch (err) {
+      const names = fileList.map((f) => f.name).join(', ');
       setImportErrorMsg(
         err instanceof Error
-          ? `Falha ao ler "${file.name}": ${err.message}`
-          : `Não foi possível analisar o arquivo "${file.name}".`,
+          ? `Falha ao ler "${names}": ${err.message}`
+          : `Não foi possível analisar os arquivos "${names}".`,
       );
       setBackupPreview(null);
     } finally {
@@ -714,10 +729,112 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
   const handleBackupInputChange = async (
     e: React.ChangeEvent<HTMLInputElement>,
   ) => {
-    const file = e.target.files?.[0];
+    const selected = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
-    await handleInspectBackupFile(file);
+    if (selected.length === 0) return;
+    await handleInspectBackupFiles(selected);
+  };
+
+  const handleDeleteUserRow = async (row: {
+    email: string;
+    name: string;
+    uid?: string;
+    inviteId?: string;
+  }) => {
+    setUserFeedbackMsg(null);
+    try {
+      if (row.inviteId) {
+        await deleteDocRecord('user_invites', row.inviteId, {
+          actorEmail: currentUser.email,
+          actorName: currentUser.name,
+          module: 'governance',
+          action: 'CONVITE_REMOVIDO',
+          entityType: 'Usuário',
+          entityName: `${row.name} (${row.email})`,
+          details: `Cadastro/convite ${row.inviteId} removido`,
+        });
+      }
+      if (row.uid) {
+        await deleteDocRecord('users', row.uid, {
+          actorEmail: currentUser.email,
+          actorName: currentUser.name,
+          module: 'governance',
+          action: 'USUARIO_REMOVIDO',
+          entityType: 'Usuário',
+          entityName: `${row.name} (${row.email})`,
+          details: `Perfil UID ${row.uid} removido`,
+        });
+      }
+      setConfirmDeleteUserEmail(null);
+      setUserFeedbackMsg({
+        type: 'success',
+        text: `Usuário "${row.email}" excluído com sucesso.`,
+      });
+    } catch (err) {
+      setUserFeedbackMsg({
+        type: 'warning',
+        text: getFirestoreErrorMessage(err),
+      });
+    }
+  };
+
+  const handleDeleteStore = async (store: StoreUnit) => {
+    setStoreBusyId(store.id);
+    setStoreFeedback(null);
+    try {
+      await deleteDocRecord('stores', store.id, {
+        actorEmail: currentUser.email,
+        actorName: currentUser.name,
+        module: 'governance',
+        action: 'LOJA_REMOVIDA',
+        entityType: 'Loja',
+        entityName: store.name,
+        details: `Loja ${store.id} removida em Lojas da Rede`,
+        storeId: store.id,
+      });
+      setConfirmDeleteStoreId(null);
+      setStoreFeedback({
+        type: 'success',
+        text: `Loja "${store.name}" (${store.id}) excluída.`,
+      });
+    } catch (err) {
+      setStoreFeedback({
+        type: 'error',
+        text: getFirestoreErrorMessage(err),
+      });
+    } finally {
+      setStoreBusyId(null);
+    }
+  };
+
+  const handleMergeStore = async (sourceStore: StoreUnit) => {
+    if (!mergeTargetStoreId || mergeTargetStoreId === sourceStore.id) return;
+    setStoreBusyId(sourceStore.id);
+    setStoreFeedback(null);
+    try {
+      const res = await mergeDuplicateStore(
+        sourceStore.id,
+        mergeTargetStoreId,
+        snapshot,
+        currentUser.email,
+        currentUser.name,
+      );
+      const targetName =
+        stores.find((s) => s.id === mergeTargetStoreId)?.name || mergeTargetStoreId;
+      setMergingStoreId(null);
+      setMergeTargetStoreId('');
+      setStoreFeedback({
+        type: 'success',
+        text: `Loja "${sourceStore.name}" unificada em "${targetName}" (${res.movedRecords} registros transferidos e duplicata removida).`,
+      });
+    } catch (err) {
+      setStoreFeedback({
+        type: 'error',
+        text: getFirestoreErrorMessage(err),
+      });
+    } finally {
+      setStoreBusyId(null);
+    }
   };
 
   const handleConfirmBackupCommit = async () => {
@@ -915,6 +1032,34 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
                               <Pencil className="h-3.5 w-3.5" />
                               Permissões
                             </button>
+                            {!isRoot &&
+                              (confirmDeleteUserEmail === row.email ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteUserRow(row)}
+                                    className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-red-700"
+                                  >
+                                    Confirmar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteUserEmail(null)}
+                                    className="text-[11px] text-slate-500 hover:underline"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUserEmail(row.email)}
+                                  className="inline-flex items-center gap-1 text-xs text-red-600 hover:underline"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Excluir
+                                </button>
+                              ))}
                           </div>
                         </td>
                       </tr>
@@ -930,7 +1075,10 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
       {/* STORES TAB */}
       {tab === 'stores' && (
         <div className="space-y-4">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-slate-500">
+              Se alguma loja duplicou na importação, use <strong>Unificar / Mesclar</strong> para transferir notas e vendas antes de excluir a duplicata.
+            </p>
             <button
               type="button"
               onClick={() => (onOpenStoreModal ? onOpenStoreModal() : openStoreEditor())}
@@ -940,68 +1088,170 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
               Nova Loja
             </button>
           </div>
-          <div className="grid gap-4 md:grid-cols-2">
-            {stores.map((store) => (
-              <div
-                key={store.id}
-                className="flex flex-col justify-between rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]"
+
+          {storeFeedback && (
+            <div
+              className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 text-xs ${
+                storeFeedback.type === 'success'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                  : 'border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200'
+              }`}
+            >
+              <span>{storeFeedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setStoreFeedback(null)}
+                className="opacity-70 hover:opacity-100"
               >
-                <div>
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-display text-base font-bold">
-                      {store.name}{' '}
-                      <span className="font-mono text-xs text-slate-500">
-                        · {store.tag}
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {stores.map((store) => {
+              const invCount = snapshot.invoices.filter((i) => i.storeId === store.id).length;
+              const salesCount = snapshot.monthlySales.filter((m) => m.storeId === store.id).length;
+              const opsCount =
+                snapshot.tasks.filter((t) => t.storeId === store.id).length +
+                snapshot.payments.filter((p) => p.storeId === store.id).length +
+                snapshot.inventoryItems.filter((it) => it.storeId === store.id).length;
+              const otherStores = stores.filter((s) => s.id !== store.id);
+              const isBusy = storeBusyId === store.id;
+
+              return (
+                <div
+                  key={store.id}
+                  className="flex flex-col justify-between rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-display text-base font-bold">
+                        {store.name}{' '}
+                        <span className="font-mono text-xs text-slate-500">
+                          · {store.tag}
+                        </span>
+                      </h3>
+                      <span
+                        className={`text-xs font-semibold ${
+                          store.active
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-red-600'
+                        }`}
+                      >
+                        {store.active ? 'Ativa' : 'Inativa'}
                       </span>
-                    </h3>
-                    <span
-                      className={`text-xs font-semibold ${
-                        store.active
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-red-600'
-                      }`}
-                    >
-                      {store.active ? 'Ativa' : 'Inativa'}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-slate-500">
-                    {store.city} · Tipo: {store.type} · Meta CMV: {store.cmvTargetPct}%
-                  </p>
-                  {store.description && (
-                    <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
-                      {store.description}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      ID: <span className="font-mono">{store.id}</span> · {store.city} · Tipo: {store.type} · Meta CMV: {store.cmvTargetPct}%
                     </p>
-                  )}
+                    <p className="mt-1.5 font-mono text-[11px] text-slate-500">
+                      Registros vinculados: Notas ({invCount}) · Faturamento ({salesCount}) · Operação ({opsCount})
+                    </p>
+                    {store.description && (
+                      <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+                        {store.description}
+                      </p>
+                    )}
+
+                    {mergingStoreId === store.id && otherStores.length > 0 && (
+                      <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs dark:border-amber-900/60 dark:bg-amber-950/30">
+                        <p className="font-semibold text-amber-900 dark:text-amber-200">
+                          Transferir todos os dados de "{store.name}" para:
+                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <select
+                            value={mergeTargetStoreId}
+                            onChange={(e) => setMergeTargetStoreId(e.target.value)}
+                            className="flex-1 rounded border border-[#E2E7E2] bg-white px-2.5 py-1.5 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
+                          >
+                            {otherStores.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.name} ({opt.id})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={isBusy || !mergeTargetStoreId}
+                            onClick={() => handleMergeStore(store)}
+                            className="rounded bg-[#193920] px-3 py-1.5 font-semibold text-white hover:bg-[#122B18] disabled:opacity-50"
+                          >
+                            {isBusy ? 'Unificando...' : 'Confirmar Mesclagem'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMergingStoreId(null);
+                              setMergeTargetStoreId('');
+                            }}
+                            className="px-2 py-1 text-slate-600 hover:underline dark:text-slate-300"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap items-center justify-end gap-3 border-t border-[#E2E7E2] pt-3 dark:border-[#223125]">
+                    {otherStores.length > 0 && mergingStoreId !== store.id && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setConfirmDeleteStoreId(null);
+                          setMergingStoreId(store.id);
+                          setMergeTargetStoreId(otherStores[0]?.id || '');
+                        }}
+                        className="text-xs font-medium text-amber-700 hover:underline dark:text-amber-400"
+                      >
+                        Unificar / Mesclar Duplicata
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => (onOpenStoreModal ? onOpenStoreModal(store) : openStoreEditor(store))}
+                      className="text-xs font-semibold text-[#193920] hover:underline dark:text-emerald-400"
+                    >
+                      Editar Loja
+                    </button>
+                    {confirmDeleteStoreId === store.id ? (
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDeleteStore(store)}
+                          className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                        >
+                          {isBusy ? 'Excluindo...' : 'Confirmar Exclusão'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteStoreId(null)}
+                          className="text-xs text-slate-500 hover:underline"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setMergingStoreId(null);
+                          setConfirmDeleteStoreId(store.id);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs text-red-600 hover:underline"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Excluir
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="mt-4 flex items-center justify-end gap-3 border-t border-[#E2E7E2] pt-3 dark:border-[#223125]">
-                  <button
-                    type="button"
-                    onClick={() => (onOpenStoreModal ? onOpenStoreModal(store) : openStoreEditor(store))}
-                    className="text-xs font-semibold text-[#193920] hover:underline dark:text-emerald-400"
-                  >
-                    Editar Loja
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      deleteDocRecord('stores', store.id, {
-                        actorEmail: currentUser.email,
-                        actorName: currentUser.name,
-                        module: 'governance',
-                        action: 'LOJA_REMOVIDA',
-                        entityType: 'Loja',
-                        entityName: store.name,
-                        details: `Loja ${store.id} removida`,
-                      })
-                    }
-                    className="inline-flex items-center gap-1 text-xs text-red-600 hover:underline"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Excluir
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -1129,6 +1379,7 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
             <input
               ref={backupInputRef}
               type="file"
+              multiple
               accept=".json,.xlsx,.xls,.csv"
               onChange={handleBackupInputChange}
               className="hidden"
@@ -1143,8 +1394,10 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
               onDrop={async (e) => {
                 e.preventDefault();
                 setIsDraggingFile(false);
-                const dropped = e.dataTransfer.files?.[0];
-                if (dropped) await handleInspectBackupFile(dropped);
+                const dropped = e.dataTransfer.files
+                  ? Array.from(e.dataTransfer.files)
+                  : [];
+                if (dropped.length > 0) await handleInspectBackupFiles(dropped);
               }}
               onClick={() => backupInputRef.current?.click()}
               className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition ${
@@ -1156,11 +1409,11 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
               <FileUp className="h-7 w-7 text-[#193920] dark:text-emerald-400" />
               <p className="mt-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
                 {migratingId === 'inspect'
-                  ? 'Analisando estrutura do arquivo...'
-                  : 'Arraste seu arquivo .JSON, .XLSX, .XLS ou .CSV aqui (ou clique para selecionar)'}
+                  ? 'Analisando estrutura dos arquivos...'
+                  : 'Arraste 1 ou vários arquivos .JSON, .XLSX, .XLS ou .CSV aqui (ou clique para selecionar todos juntos)'}
               </p>
               <p className="mt-1 text-[11px] text-slate-500">
-                Detecção automática de coleções, sanitização estrita para o Firestore e pré-visualização de Novos vs Atualizações
+                Detecção automática de coleções, unificação automática de lojas pelo nome e pré-visualização antes de gravar
               </p>
             </div>
 
@@ -1584,10 +1837,10 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
               </div>
               <div className="rounded-lg border border-[#E2E7E2] p-3 dark:border-[#223125]">
                 <p className="font-semibold text-slate-900 dark:text-white">
-                  Passo 4 · Importar aqui
+                  Passo 4 · Importar &amp; Re-sincronizar
                 </p>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Arraste cada <span className="font-mono">backup-*.json</span> criado para a área do <strong>Importador Unificado</strong> no topo desta página.
+                  Selecione todos os <span className="font-mono">backup-*.json</span> juntos no Importador acima. Sempre que houver alterações nos sites antigos, basta rodar <span className="font-mono">node extrair-firebase.mjs</span> e reimportar.
                 </p>
               </div>
             </div>

@@ -285,18 +285,27 @@ function CrepelocksApp() {
     return unsub;
   }, []);
 
+  const firebaseUid = firebaseUser?.uid || '';
+
   useEffect(() => {
-    if (!firebaseUser) return;
-    return subscribeUserDoc(firebaseUser.uid, (profile) => {
-      if (profile) setCurrentUser(profile);
+    if (!authReady || !firebaseUid || !currentUser) return;
+    return subscribeUserDoc(firebaseUid, (profile) => {
+      if (!profile) return;
+      setCurrentUser((prev) => {
+        if (prev && JSON.stringify(prev) === JSON.stringify(profile)) return prev;
+        return profile;
+      });
     });
-  }, [firebaseUser]);
+  }, [authReady, firebaseUid, Boolean(currentUser)]);
 
   const isActiveSession = Boolean(currentUser && currentUser.active);
   const isFullAdmin = isEffectiveFullAdmin(currentUser);
+  const userScopeKey = currentUser
+    ? `${currentUser.uid}|${currentUser.active}|${currentUser.role}|${currentUser.allStores}|${currentUser.fullAccessEnabled}|${(currentUser.allowedStoreIds || []).join(',')}|${JSON.stringify(currentUser.modulePermissions || {})}`
+    : '';
 
   useEffect(() => {
-    if (!authReady || !firebaseUser || !isActiveSession || !currentUser) return;
+    if (!authReady || !firebaseUid || !isActiveSession || !currentUser) return;
 
     const needsStoreScope = !isFullAdmin && !currentUser.allStores;
     const scopedIds = currentUser.allowedStoreIds || [];
@@ -405,7 +414,7 @@ function CrepelocksApp() {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, firebaseUser, isActiveSession, isFullAdmin, currentUser]);
+  }, [authReady, firebaseUid, isActiveSession, isFullAdmin, userScopeKey]);
 
   const accessibleModules = useMemo(
     () => SYSTEM_NAV.filter((item) => canViewModule(currentUser, item.id)),
@@ -1454,6 +1463,9 @@ function CrepelocksApp() {
             if (activeSubTabs.cmv === 'pricing_store') {
               setActiveCmvStoreByTab((prev) => ({ ...prev, pricing_store: saved.id }));
               setExpandedCmvTrees((prev) => ({ ...prev, pricing_store: true }));
+            } else if (activeSubTabs.cmv === 'pricing_delivery') {
+              setActiveCmvStoreByTab((prev) => ({ ...prev, pricing_delivery: saved.id }));
+              setExpandedCmvTrees((prev) => ({ ...prev, pricing_delivery: true }));
             } else if (activeSubTabs.cmv === 'pricing_express') {
               setActiveCmvStoreByTab((prev) => ({ ...prev, pricing_express: saved.id }));
               setExpandedCmvTrees((prev) => ({ ...prev, pricing_express: true }));

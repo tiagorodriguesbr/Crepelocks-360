@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, CheckCircle2, X } from 'lucide-react';
+import { Building2, CheckCircle2, Trash2, X } from 'lucide-react';
+import { getFirestoreErrorMessage } from '../lib/firebase';
 import { DEFAULT_STORES_SEED } from '../lib/seedCatalogs';
-import { commitBatchDocs, upsertDocRecord } from '../lib/unifiedStore';
+import { commitBatchDocs, deleteDocRecord, upsertDocRecord } from '../lib/unifiedStore';
 import type { ModuleId, StoreType, StoreUnit, UserProfile } from '../types/unified';
 
 interface QuickStoreModalProps {
@@ -49,10 +50,12 @@ export const QuickStoreModal: React.FC<QuickStoreModalProps> = ({
   const [revenueIncluded, setRevenueIncluded] = useState(true);
   const [description, setDescription] = useState('');
   const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState('');
 
   const applyStoreFields = (store: StoreUnit | null) => {
     setError('');
+    setConfirmDelete(false);
     if (!store) {
       setSelectedId('__new__');
       setStoreIdInput('');
@@ -180,7 +183,32 @@ export const QuickStoreModal: React.FC<QuickStoreModalProps> = ({
       onStoreSaved?.(payload);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Não foi possível salvar a loja.');
+      setError(getFirestoreErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!isEditing) return;
+    setError('');
+    setSaving(true);
+    try {
+      const targetName = stores.find((s) => s.id === selectedId)?.name || name || selectedId;
+      await deleteDocRecord('stores', selectedId, {
+        actorEmail: currentUser.email,
+        actorName: currentUser.name,
+        module: sourceModule,
+        action: 'LOJA_REMOVIDA',
+        entityType: 'Loja',
+        entityName: targetName,
+        details: `Loja ${selectedId} excluída pelo modal de lojas`,
+        storeId: selectedId,
+      });
+      setConfirmDelete(false);
+      onClose();
+    } catch (err) {
+      setError(getFirestoreErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -393,22 +421,58 @@ export const QuickStoreModal: React.FC<QuickStoreModalProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2.5 border-t border-[#E2E7E2] pt-4 dark:border-[#223125]">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-[#E2E7E2] px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#223125] dark:text-slate-300 dark:hover:bg-[#18261B]"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-4 py-2 text-xs font-semibold text-white hover:bg-[#122B18] disabled:opacity-60"
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              {saving ? 'Salvando...' : isEditing ? 'Salvar Alterações' : 'Criar Loja em Todo Sistema'}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#E2E7E2] pt-4 dark:border-[#223125]">
+            <div>
+              {isEditing &&
+                (!confirmDelete ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setConfirmDelete(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-60 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Excluir Loja
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleDelete}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {saving ? 'Excluindo...' : 'Confirmar Exclusão'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setConfirmDelete(false)}
+                      className="rounded-lg border border-[#E2E7E2] px-2.5 py-2 text-xs text-slate-600 hover:bg-slate-50 dark:border-[#223125] dark:text-slate-300"
+                    >
+                      Voltar
+                    </button>
+                  </div>
+                ))}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-[#E2E7E2] px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-[#223125] dark:text-slate-300 dark:hover:bg-[#18261B]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-4 py-2 text-xs font-semibold text-white hover:bg-[#122B18] disabled:opacity-60"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {saving ? 'Salvando...' : isEditing ? 'Salvar Alterações' : 'Criar Loja em Todo Sistema'}
+              </button>
+            </div>
           </div>
         </form>
       </div>

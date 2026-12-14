@@ -24,14 +24,21 @@ import {
   Save,
   Search,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { MONTHS_12 } from '../data/quotesSeedData';
-import { formatBRL, formatPct } from '../lib/cmvMath';
+import { formatBRL, formatPct, normalizeIngredientKey } from '../lib/cmvMath';
 import { exportRowsToExcel, exportTableToPdf } from '../lib/exportService';
+import { getFirestoreErrorMessage } from '../lib/firebase';
 import { getStarterMonthlySalesSeed } from '../lib/seedCatalogs';
-import { commitBatchDocs, upsertDocRecord, writeAuditLog } from '../lib/unifiedStore';
+import {
+  commitBatchDocs,
+  deleteDocRecord,
+  upsertDocRecord,
+  writeAuditLog,
+} from '../lib/unifiedStore';
 import { importRevenueSpreadsheet } from '../services/legacyMigration';
 import type {
   AuditLogRecord,
@@ -76,6 +83,14 @@ type RevMetric = 'revenue' | 'orders' | 'ticket';
 const MONTH_NAMES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 const LINE_COLORS = ['#193920', '#2563EB', '#D97706', '#7C3AED', '#DC2626'];
 
+function getBaseUnitCost(purchaseCost: number, unit: string): number {
+  const normU = normalizeIngredientKey(unit);
+  if (normU === 'kg' || normU === 'l' || normU === 'lt') {
+    return Number((purchaseCost / 1000).toFixed(6));
+  }
+  return purchaseCost;
+}
+
 export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   stores,
   selectedStoreId,
@@ -87,7 +102,9 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   auditLogs = [],
   currentUser,
   canEdit,
+  isFullAdmin = false,
   activeSubTab,
+  onOpenStoreModal,
 }) => {
   const [subTab, setSubTab] = useState<ExecSubTab>(activeSubTab || 'revenue');
   useEffect(() => {
@@ -105,6 +122,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   const [selectedPillStoreIds, setSelectedPillStoreIds] = useState<string[]>([]);
   const [matrixOrder, setMatrixOrder] = useState<'chronological' | 'yoy_month'>('chronological');
   const [showRevStoresModal, setShowRevStoresModal] = useState(false);
+  const [confirmDeleteSalesId, setConfirmDeleteSalesId] = useState<string | null>(null);
+  const [confirmDeleteStoreId, setConfirmDeleteStoreId] = useState<string | null>(null);
   const [inlineSalesDrafts, setInlineSalesDrafts] = useState<
     Record<string, { storeSales: string; ifoodSales: string; storeOrders: string; ifoodOrders: string }>
   >({});
@@ -396,6 +415,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   // ==================== INFLATION, QUOTES & INSIGHTS ANALYTICS ====================
   const availableQuoteMonths = useMemo(() => {
     const set = new Set<string>(MONTHS_12);
+    const currentYm = new Date().toISOString().slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(currentYm)) set.add(currentYm);
     ingredients.forEach((ing) => {
       Object.keys(ing.prices || {}).forEach((ym) => {
         if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
@@ -416,7 +437,11 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
       const prevYm = quotedMonths[quotedMonths.length - 2];
       const firstYm = quotedMonths[0];
 
-      const currentPrice = latestYm ? prices[latestYm] : ing.costPerKg || null;
+      const manualCost =
+        ing.storeCostManual != null && ing.storeCostManual > 0 ? ing.storeCostManual : null;
+      const latestQuoted = latestYm ? prices[latestYm] : 0;
+      const currentPrice =
+        manualCost ?? (latestQuoted > 0 ? latestQuoted : ing.costPerKg > 0 ? ing.costPerKg : null);
       const previousPrice = prevYm ? prices[prevYm] : 0;
       const basePrice = firstYm ? prices[firstYm] : 0;
 
@@ -543,10 +568,14 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
 
   const comparatorChartData = useMemo(() => {
     const selectedRows = quoteMatrixRows.filter((r) => effectiveComparedIds.includes(r.id));
+    const latestMonth = availableQuoteMonths[availableQuoteMonths.length - 1];
     return availableQuoteMonths.map((ym) => {
       const row: Record<string, string | number> = { month: ym.slice(2), ym };
       selectedRows.forEach((ing) => {
-        const raw = ing.prices[ym] || 0;
+        const hasAnyMonthly = Object.values(ing.prices || {}).some((v) => Number(v) > 0);
+        const raw =
+          ing.prices[ym] ||
+          (!hasAnyMonthly && ym === latestMonth ? ing.currentPrice || 0 : 0);
         if (raw <= 0) return;
         if (costChartNormBase !== 'real') {
           const baseVal = ing.prices[costChartNormBase] || ing.basePrice || raw;
@@ -612,18 +641,30 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   );
 
   const filteredQuoteRows = useMemo(() => {
-    const q = quoteSearch.trim().toLowerCase();
+    const q = normalizeIngredientKey(quoteSearch);
     return quoteMatrixRows
       .filter((r) => quoteCat === 'all' || r.category === quoteCat)
-      .filter((r) => !q || r.name.toLowerCase().includes(q) || r.category.toLowerCase().includes(q));
+      .filter(
+        (r) =>
+          !q ||
+          normalizeIngredientKey(r.name).includes(q) ||
+          normalizeIngredientKey(r.category).includes(q),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
   }, [quoteMatrixRows, quoteCat, quoteSearch]);
 
   const costChartPool = useMemo(() => {
-    const q = costChartDropdownSearch.trim().toLowerCase();
+    const q = normalizeIngredientKey(costChartDropdownSearch);
     return quoteMatrixRows
       .filter((r) => (r.currentPrice || 0) > 0)
       .filter((r) => costChartCat === 'all' || r.category === costChartCat)
-      .filter((r) => !q || r.name.toLowerCase().includes(q) || r.category.toLowerCase().includes(q));
+      .filter(
+        (r) =>
+          !q ||
+          normalizeIngredientKey(r.name).includes(q) ||
+          normalizeIngredientKey(r.category).includes(q),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
   }, [quoteMatrixRows, costChartCat, costChartDropdownSearch]);
 
   // ==================== HANDLERS ====================
@@ -777,6 +818,51 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     );
   };
 
+  const handleDeleteMonthlySales = async (rec: MonthlySalesRecord) => {
+    setSaving(true);
+    try {
+      const storeName = stores.find((s) => s.id === rec.storeId)?.name || rec.storeId;
+      await deleteDocRecord('monthly_sales', rec.id, {
+        actorEmail: currentUser.email,
+        actorName: currentUser.name,
+        module: 'executive',
+        action: 'FATURAMENTO_REMOVIDO',
+        entityType: 'Faturamento Mensal',
+        entityName: `${storeName} · ${rec.month}`,
+        details: `Registro ${rec.id} removido`,
+        storeId: rec.storeId,
+      });
+      setConfirmDeleteSalesId(null);
+      setFeedback(`Lançamento de ${storeName} (${rec.month}) excluído.`);
+    } catch (err) {
+      setFeedback(getFirestoreErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteStoreFromRevModal = async (store: StoreUnit) => {
+    setSaving(true);
+    try {
+      await deleteDocRecord('stores', store.id, {
+        actorEmail: currentUser.email,
+        actorName: currentUser.name,
+        module: 'executive',
+        action: 'LOJA_REMOVIDA',
+        entityType: 'Loja',
+        entityName: store.name,
+        details: `Loja ${store.id} removida pela configuração de faturamento`,
+        storeId: store.id,
+      });
+      setConfirmDeleteStoreId(null);
+      setFeedback(`Loja "${store.name}" excluída.`);
+    } catch (err) {
+      setFeedback(getFirestoreErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleLoadHistoricalRevenue = async () => {
     const entries = getStarterMonthlySalesSeed();
     const count = await commitBatchDocs(
@@ -828,10 +914,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
       ing.storeCostManual != null && ing.storeCostManual > 0
         ? ing.storeCostManual
         : latestPrice;
-    const baseCost =
-      ing.unit === 'un' || ing.unit === 'und' || ing.unit === 'ml'
-        ? effectivePricingPrice
-        : Number((effectivePricingPrice / 1000).toFixed(6));
+    const baseCost = getBaseUnitCost(effectivePricingPrice, ing.unit);
 
     await upsertDocRecord(
       'ingredients',
@@ -864,10 +947,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     const quotedKeys = Object.keys(ing.prices || {}).sort();
     const lastQuoted = quotedKeys.length > 0 ? ing.prices![quotedKeys[quotedKeys.length - 1]] : ing.costPerKg;
     const effectivePrice = nextManual ?? lastQuoted;
-    const baseCost =
-      ing.unit === 'un' || ing.unit === 'und' || ing.unit === 'ml'
-        ? effectivePrice
-        : Number((effectivePrice / 1000).toFixed(6));
+    const baseCost = getBaseUnitCost(effectivePrice, ing.unit);
 
     await upsertDocRecord(
       'ingredients',
@@ -898,10 +978,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     const costKg = Number(newIngCost.replace(',', '.')) || 0;
     const now = new Date().toISOString();
     const ym = availableQuoteMonths[availableQuoteMonths.length - 1] || now.slice(0, 7);
-    const baseCost =
-      newIngUnit === 'un' || newIngUnit === 'und' || newIngUnit === 'ml'
-        ? costKg
-        : Number((costKg / 1000).toFixed(6));
+    const baseCost = getBaseUnitCost(costKg, newIngUnit);
     const id = `ing_${Date.now()}`;
     await upsertDocRecord(
       'ingredients',
@@ -985,10 +1062,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
           ...existing,
           prices: nextPrices,
           costPerKg: effective,
-          cost:
-            existing.unit === 'un' || existing.unit === 'und' || existing.unit === 'ml'
-              ? effective
-              : Number((effective / 1000).toFixed(6)),
+          cost: getBaseUnitCost(effective, existing.unit),
           updatedAt: now,
         });
       }
@@ -1025,10 +1099,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     const nextPrices = { ...(quoteModalIng.prices || {}), [quoteMonth]: val };
     const latestYm = Object.keys(nextPrices).sort().pop();
     const latestPrice = latestYm ? nextPrices[latestYm] : val;
-    const baseCost =
-      quoteModalIng.unit === 'un' || quoteModalIng.unit === 'und' || quoteModalIng.unit === 'ml'
-        ? latestPrice
-        : Number((latestPrice / 1000).toFixed(6));
+    const baseCost = getBaseUnitCost(latestPrice, quoteModalIng.unit);
 
     await upsertDocRecord(
       'ingredients',
@@ -1090,10 +1161,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
           ...existing,
           prices,
           costPerKg: latestPrice,
-          cost:
-            existing.unit === 'un' || existing.unit === 'und'
-              ? latestPrice
-              : Number((latestPrice / 1000).toFixed(6)),
+          cost: getBaseUnitCost(latestPrice, existing.unit),
           updatedAt: now,
         });
       }
@@ -1876,6 +1944,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                       <th className="px-3 py-3 text-right">Pedidos Loja</th>
                       <th className="px-3 py-3 text-right">Pedidos iFood</th>
                       <th className="px-4 py-3 text-right">Total R$</th>
+                      {isFullAdmin && <th className="px-3 py-3 text-right">Ações</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E2E7E2] dark:divide-[#223125]">
@@ -1951,6 +2020,39 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                             <td className="px-4 py-2 text-right font-mono font-bold tabular-nums text-[#193920] dark:text-emerald-400">
                               {formatBRL(totalVal)}
                             </td>
+                            {isFullAdmin && (
+                              <td className="px-3 py-2 text-right">
+                                {confirmDeleteSalesId === rec.id ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={saving}
+                                      onClick={() => handleDeleteMonthlySales(rec)}
+                                      className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+                                    >
+                                      Confirmar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteSalesId(null)}
+                                      className="text-[11px] text-slate-500 hover:underline"
+                                    >
+                                      Não
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteSalesId(rec.id)}
+                                    title="Excluir lançamento"
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-red-600 hover:underline"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    Excluir
+                                  </button>
+                                )}
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
@@ -2885,23 +2987,31 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E2E7E2] dark:divide-[#223125]">
-                  {inflationDashboard.topRisers12m.map((r) => (
-                    <tr key={r.id}>
-                      <td className="px-4 py-2.5 font-medium">
-                        {r.name}
-                        <span className="block text-[11px] text-slate-500">{r.category}</span>
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-mono tabular-nums">
-                        {formatBRL(r.currentPrice || 0)}/{r.unit}
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                        +{formatPct(r.momPct)}
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums text-red-600 dark:text-red-400">
-                        +{formatPct(r.trailing12mPct)}
+                  {inflationDashboard.topRisers12m.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-xs text-slate-500">
+                        Nenhum insumo com cotação cadastrada para calcular ranking de variação.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    inflationDashboard.topRisers12m.map((r) => (
+                      <tr key={r.id}>
+                        <td className="px-4 py-2.5 font-medium">
+                          {r.name}
+                          <span className="block text-[11px] text-slate-500">{r.category}</span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                          {formatBRL(r.currentPrice || 0)}/{r.unit}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-amber-700 dark:text-amber-400">
+                          +{formatPct(r.momPct)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums text-red-600 dark:text-red-400">
+                          +{formatPct(r.trailing12mPct)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -3051,6 +3161,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                 <thead className="bg-[#F6F8F6] font-medium text-slate-600 dark:bg-[#0B120D] dark:text-slate-400">
                   <tr>
                     <th className="px-4 py-3">Insumo</th>
+                    <th className="px-3 py-3 text-right">Preço Atual</th>
                     {availableQuoteMonths.slice(-6).map((m) => (
                       <th key={m} className="px-3 py-3 text-right font-mono">
                         {m}
@@ -3064,7 +3175,46 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E2E7E2] dark:divide-[#223125]">
-                  {filteredQuoteRows.map((row) => {
+                  {filteredQuoteRows.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={11 + (canEdit ? 1 : 0)}
+                        className="px-6 py-10 text-center text-xs text-slate-500"
+                      >
+                        <p className="font-semibold text-slate-700 dark:text-slate-300">
+                          {ingredients.length === 0
+                            ? 'Nenhum insumo cadastrado na Base de Custos ainda.'
+                            : 'Nenhum insumo encontrado para os filtros aplicados.'}
+                        </p>
+                        <div className="mt-3 flex flex-wrap justify-center gap-2">
+                          {ingredients.length === 0 ? (
+                            canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => setShowNewIngModal(true)}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#122B18]"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                Cadastrar Novo Insumo
+                              </button>
+                            )
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuoteSearch('');
+                                setQuoteCat('all');
+                              }}
+                              className="rounded-lg border border-[#E2E7E2] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-[#F6F8F6] dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-200"
+                            >
+                              Limpar filtros
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                  filteredQuoteRows.map((row) => {
                     const manualKey = `man_${row.id}`;
                     const editingManual = inlineManualKey === manualKey;
                     return (
@@ -3076,6 +3226,11 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                           <p className="text-[11px] text-slate-500">
                             {row.category} · {row.unit}
                           </p>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums text-[#193920] dark:text-emerald-400">
+                          {row.currentPrice && row.currentPrice > 0
+                            ? `${formatBRL(row.currentPrice)}/${row.unit}`
+                            : '—'}
                         </td>
                         {availableQuoteMonths.slice(-6).map((m) => {
                           const cellKey = `${row.id}_${m}`;
@@ -3209,7 +3364,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                         )}
                       </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -3315,59 +3471,100 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
               </div>
 
               <div className="mt-4 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-                {costChartPool.slice(0, 60).map((ing) => {
-                  const selected = effectiveComparedIds.includes(ing.id);
-                  return (
-                    <button
-                      key={ing.id}
-                      type="button"
-                      onClick={() =>
-                        setComparedIds((prev) => {
-                          const base = prev.length ? prev : effectiveComparedIds;
-                          if (base.includes(ing.id)) {
-                            return base.length > 1 ? base.filter((x) => x !== ing.id) : base;
-                          }
-                          if (base.length >= 5) return [...base.slice(1), ing.id];
-                          return [...base, ing.id];
-                        })
-                      }
-                      className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
-                        selected
-                          ? 'border-[#193920] bg-[#193920] text-white'
-                          : 'border-[#E2E7E2] bg-[#F6F8F6] text-slate-600 dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-300'
-                      }`}
-                    >
-                      {ing.name}
-                    </button>
-                  );
-                })}
+                {costChartPool.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    {ingredients.length === 0
+                      ? 'Nenhum insumo cadastrado ainda.'
+                      : 'Nenhum insumo com cotação encontrado para esse filtro.'}
+                  </p>
+                ) : (
+                  costChartPool.slice(0, 60).map((ing) => {
+                    const selected = effectiveComparedIds.includes(ing.id);
+                    return (
+                      <button
+                        key={ing.id}
+                        type="button"
+                        onClick={() =>
+                          setComparedIds((prev) => {
+                            const base = prev.length ? prev : effectiveComparedIds;
+                            if (base.includes(ing.id)) {
+                              return base.length > 1 ? base.filter((x) => x !== ing.id) : base;
+                            }
+                            if (base.length >= 5) return [...base.slice(1), ing.id];
+                            return [...base, ing.id];
+                          })
+                        }
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                          selected
+                            ? 'border-[#193920] bg-[#193920] text-white'
+                            : 'border-[#E2E7E2] bg-[#F6F8F6] text-slate-600 dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-300'
+                        }`}
+                      >
+                        {ing.name}
+                      </button>
+                    );
+                  })
+                )}
               </div>
 
               <div className="mt-5 h-72 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={comparatorChartData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E7E2" />
-                    <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} />
-                    <Tooltip
-                      formatter={(v: unknown) =>
-                        costChartNormBase === 'real'
-                          ? formatBRL(Number(v || 0))
-                          : `${Number(v || 0).toFixed(1)} pts`
-                      }
-                    />
-                    <Legend />
-                    {selectedRows.map((ing, idx) => (
-                      <Line
-                        key={ing.id}
-                        type="monotone"
-                        dataKey={ing.name}
-                        stroke={LINE_COLORS[idx % LINE_COLORS.length]}
-                        strokeWidth={2.5}
+                {selectedRows.length === 0 ? (
+                  <div className="flex h-full flex-col items-center justify-center rounded-lg border border-dashed border-[#E2E7E2] bg-[#F6F8F6]/50 p-6 text-center text-xs text-slate-500 dark:border-[#223125] dark:bg-[#0B120D]/40">
+                    <p className="font-semibold text-slate-700 dark:text-slate-300">
+                      {ingredients.length === 0
+                        ? 'Nenhum insumo cadastrado na Base de Custos ainda.'
+                        : 'Nenhum insumo com histórico de cotação disponível para o gráfico.'}
+                    </p>
+                    {ingredients.length === 0 && canEdit ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowNewIngModal(true)}
+                        className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#122B18]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Cadastrar Novo Insumo
+                      </button>
+                    ) : (
+                      (costChartDropdownSearch || costChartCat !== 'all') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCostChartDropdownSearch('');
+                            setCostChartCat('all');
+                          }}
+                          className="mt-3 rounded-lg border border-[#E2E7E2] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-[#F6F8F6] dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-200"
+                        >
+                          Limpar filtros
+                        </button>
+                      )
+                    )}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={comparatorChartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E7E2" />
+                      <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+                      <YAxis tick={{ fontSize: 11 }} />
+                      <Tooltip
+                        formatter={(v: unknown) =>
+                          costChartNormBase === 'real'
+                            ? formatBRL(Number(v || 0))
+                            : `${Number(v || 0).toFixed(1)} pts`
+                        }
                       />
-                    ))}
-                  </LineChart>
-                </ResponsiveContainer>
+                      <Legend />
+                      {selectedRows.map((ing, idx) => (
+                        <Line
+                          key={ing.id}
+                          type="monotone"
+                          dataKey={ing.name}
+                          stroke={LINE_COLORS[idx % LINE_COLORS.length]}
+                          strokeWidth={2.5}
+                        />
+                      ))}
+                    </LineChart>
+                  </ResponsiveContainer>
+                )}
               </div>
             </div>
 
@@ -3755,6 +3952,47 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                     >
                       {s.revenueIncluded !== false ? 'Incluída' : 'Oculta'}
                     </button>
+                    {isFullAdmin && onOpenStoreModal && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowRevStoresModal(false);
+                          onOpenStoreModal(s);
+                        }}
+                        className="rounded border border-[#E2E7E2] px-2 py-1 text-[11px] font-semibold text-[#193920] hover:bg-[#F6F8F6] dark:border-[#223125] dark:text-emerald-400"
+                      >
+                        Editar
+                      </button>
+                    )}
+                    {isFullAdmin &&
+                      (confirmDeleteStoreId === s.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => handleDeleteStoreFromRevModal(s)}
+                            className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+                          >
+                            Confirmar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteStoreId(null)}
+                            className="text-[11px] text-slate-500 hover:underline"
+                          >
+                            Não
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteStoreId(s.id)}
+                          title="Excluir loja"
+                          className="rounded p-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      ))}
                   </div>
                 </div>
               ))}

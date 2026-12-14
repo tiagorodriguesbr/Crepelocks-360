@@ -11,6 +11,7 @@ import {
   Download,
   FileSpreadsheet,
   FolderCog,
+  GripVertical,
   Layers,
   Link2,
   Package,
@@ -23,9 +24,11 @@ import {
   Tag,
   Trash2,
   Truck,
+  Upload,
   X,
   Zap,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import {
   applyPriceRounding,
   buildCatalogLookupMaps,
@@ -87,16 +90,31 @@ interface CmvEngineeringViewProps {
 type FichaChannel = 'delivery' | 'loja' | 'express';
 type DiagnosticFilter = 'all' | 'over_cmv' | 'below_suggested' | 'unlinked';
 
-const DEFAULT_PROD_CATEGORIES = [
-  'Classicos',
-  'Especiais',
-  'Doces',
-  'Premium',
-  'Bebidas',
-  'Saladas',
-  'Tapiocas',
+const CREPELOCKS_MENU_CATEGORIES = [
+  'Crepe Mega Salgados',
+  'Crepe Mega Doces',
+  'Crepe Midi Salgados',
+  'Crepe Midi Doces',
+  'Combo Crepe Mega Salgado + Crepe Midi Doce',
+  'Combo Crepe Mega Salgado + Salada Midi',
+  'Saladas Inteiras',
+  'Saladas Midi',
+  'Panquecas Doces',
+  'Panquecas Salgadas',
   'Wraps',
+  'Tapiocas Doces',
+  'Tapiocas Salgadas',
 ];
+
+const slugCatId = (name: string) =>
+  name
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 64);
 
 const DEFAULT_ING_CATEGORIES = [
   'Proteínas',
@@ -156,6 +174,9 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const [diagFilter, setDiagFilter] = useState<DiagnosticFilter>('all');
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('all');
+  const [ingSearch, setIngSearch] = useState('');
+  const [ingCatFilter, setIngCatFilter] = useState('all');
+  const [subSearch, setSubSearch] = useState('');
   const [pricingPresetKey, setPricingPresetKey] = useState<MarkupCardKey>('delivery');
   useEffect(() => {
     if (tab === 'pricing_delivery') setPricingPresetKey('delivery');
@@ -194,27 +215,136 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     return ing.costPerKg;
   };
 
-  // Categories
-  const productCategories = useMemo(() => {
-    const set = new Set<string>(DEFAULT_PROD_CATEGORIES);
-    cmvCategories.filter((c) => c.type === 'product').forEach((c) => set.add(c.name));
-    products.forEach((p) => {
-      if (p.category) set.add(p.category);
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  }, [cmvCategories, products]);
-
-  // Classification counts matching Crepelocks-CMV chip bar
-  const classificationChips = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const p of products) {
-      const cls = p.classification || p.category || 'Outros';
-      counts.set(cls, (counts.get(cls) || 0) + 1);
+  // Ensure the 13 Crepelocks menu categories exist in cmv_categories once
+  useEffect(() => {
+    if (!canEdit) return;
+    if (typeof window !== 'undefined' && localStorage.getItem('crepelocks_menu_cats_seeded_v1') === '1') {
+      return;
     }
-    return Array.from(counts.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-  }, [products]);
+    const existingKeys = new Set(
+      cmvCategories
+        .filter((c) => c.type === 'product')
+        .map((c) => c.name.trim().toLowerCase()),
+    );
+    const now = new Date().toISOString();
+    const missing: CmvCategoryRecord[] = CREPELOCKS_MENU_CATEGORIES.filter(
+      (name) => !existingKeys.has(name.trim().toLowerCase()),
+    ).map((name, idx) => ({
+      id: `cat_prod_${slugCatId(name)}`,
+      name,
+      type: 'product',
+      sortOrder: idx + 1,
+      updatedAt: now,
+    }));
+
+    if (missing.length === 0) {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('crepelocks_menu_cats_seeded_v1', '1');
+      }
+      return;
+    }
+
+    let cancelled = false;
+    upsertBatchRecords('cmv_categories', missing)
+      .then(() => {
+        if (!cancelled && typeof window !== 'undefined') {
+          localStorage.setItem('crepelocks_menu_cats_seeded_v1', '1');
+        }
+      })
+      .catch(() => {
+        // Retry on next mount if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canEdit, cmvCategories]);
+
+  const [optimisticCatOrder, setOptimisticCatOrder] = useState<string[] | null>(null);
+  const [draggedCatName, setDraggedCatName] = useState<string | null>(null);
+  const [dragOverCatName, setDragOverCatName] = useState<string | null>(null);
+  const [confirmDeleteCatName, setConfirmDeleteCatName] = useState<string | null>(null);
+  const [catDeleteBusy, setCatDeleteBusy] = useState(false);
+
+  // Clear optimistic drag order once Firestore snapshot catches up
+  useEffect(() => {
+    setOptimisticCatOrder(null);
+  }, [cmvCategories]);
+
+  // Category cards: ALWAYS includes created product categories (even when count is 0) + product categories in use, ordered by sortOrder
+  const classificationChips = useMemo(() => {
+    const labelByKey = new Map<string, string>();
+    const countsByKey = new Map<string, number>();
+    const orderByKey = new Map<string, number>();
+
+    const ensureKey = (raw: string) => {
+      const clean = raw.trim();
+      const key = clean.toLowerCase();
+      if (!labelByKey.has(key)) labelByKey.set(key, clean);
+      if (!countsByKey.has(key)) countsByKey.set(key, 0);
+      return key;
+    };
+
+    cmvCategories
+      .filter((c) => c.type === 'product')
+      .forEach((c) => {
+        if (c.name.trim()) {
+          const k = ensureKey(c.name);
+          if (typeof c.sortOrder === 'number') {
+            orderByKey.set(k, c.sortOrder);
+          }
+        }
+      });
+
+    for (const p of products) {
+      const cls = (p.category || p.classification || 'Sem Categoria').trim();
+      const key = ensureKey(cls);
+      countsByKey.set(key, (countsByKey.get(key) || 0) + 1);
+    }
+
+    const optIdx = new Map<string, number>();
+    if (optimisticCatOrder) {
+      optimisticCatOrder.forEach((name, idx) => optIdx.set(name.trim().toLowerCase(), idx));
+    }
+
+    return Array.from(labelByKey.entries())
+      .map(([key, name]) => ({
+        name,
+        count: countsByKey.get(key) || 0,
+        sortOrder: orderByKey.get(key),
+      }))
+      .sort((a, b) => {
+        const keyA = a.name.toLowerCase();
+        const keyB = b.name.toLowerCase();
+        if (keyA === 'sem categoria' && keyB !== 'sem categoria') return 1;
+        if (keyB === 'sem categoria' && keyA !== 'sem categoria') return -1;
+
+        if (optimisticCatOrder) {
+          const oa = optIdx.get(keyA) ?? 99999;
+          const ob = optIdx.get(keyB) ?? 99999;
+          if (oa !== ob) return oa - ob;
+        }
+
+        const sa = a.sortOrder ?? 99999;
+        const sb = b.sortOrder ?? 99999;
+        if (sa !== sb) return sa - sb;
+
+        const idxA = CREPELOCKS_MENU_CATEGORIES.findIndex((x) => x.toLowerCase() === keyA);
+        const idxB = CREPELOCKS_MENU_CATEGORIES.findIndex((x) => x.toLowerCase() === keyB);
+        if (idxA >= 0 && idxB >= 0) return idxA - idxB;
+        if (idxA >= 0) return -1;
+        if (idxB >= 0) return 1;
+        return a.name.localeCompare(b.name, 'pt-BR');
+      });
+  }, [cmvCategories, products, optimisticCatOrder]);
+
+  // Categories dropdown options (respects user deletions & sort order)
+  const productCategories = useMemo(() => {
+    const names = classificationChips
+      .map((c) => c.name)
+      .filter((n) => n.trim().toLowerCase() !== 'sem categoria');
+    if (names.length > 0) return names;
+    return CREPELOCKS_MENU_CATEGORIES;
+  }, [classificationChips]);
 
   const ingredientCategories = useMemo(() => {
     const set = new Set<string>(DEFAULT_ING_CATEGORIES);
@@ -262,20 +392,23 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   }, [products, effectiveIngredients, effectiveSubRecipes, cmvSettings, activeStoreFilter]);
 
   const baseFilteredProducts = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = normalizeIngredientKey(search);
     return products
-      .filter(
-        (p) =>
-          catFilter === 'all' ||
-          p.classification === catFilter ||
-          p.category === catFilter,
-      )
+      .filter((p) => {
+        if (catFilter === 'all') return true;
+        const target = catFilter.trim().toLowerCase();
+        const primaryCat = (p.category || p.classification || 'Sem Categoria').trim().toLowerCase();
+        return (
+          primaryCat === target ||
+          (p.classification || '').trim().toLowerCase() === target
+        );
+      })
       .filter(
         (p) =>
           !q ||
-          p.name.toLowerCase().includes(q) ||
-          p.classification.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q),
+          normalizeIngredientKey(p.name).includes(q) ||
+          normalizeIngredientKey(p.classification || '').includes(q) ||
+          normalizeIngredientKey(p.category || '').includes(q),
       );
   }, [products, catFilter, search]);
 
@@ -417,29 +550,30 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   }, [filteredProducts, productSummaries, fichaChannel]);
 
   const filteredIngredients = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = normalizeIngredientKey(ingSearch);
     return ingredients
-      .filter((i) => catFilter === 'all' || i.category === catFilter)
+      .filter((i) => ingCatFilter === 'all' || i.category === ingCatFilter)
       .filter(
         (i) =>
           !q ||
-          i.name.toLowerCase().includes(q) ||
-          i.category.toLowerCase().includes(q) ||
-          (i.supplier || '').toLowerCase().includes(q),
-      );
-  }, [ingredients, catFilter, search]);
+          normalizeIngredientKey(i.name).includes(q) ||
+          normalizeIngredientKey(i.category || '').includes(q) ||
+          normalizeIngredientKey(i.supplier || '').includes(q),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [ingredients, ingCatFilter, ingSearch]);
 
   const filteredSubRecipes = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = normalizeIngredientKey(subSearch);
     return subRecipes
-      .filter((s) => catFilter === 'all' || s.category === catFilter)
       .filter(
         (s) =>
           !q ||
-          s.name.toLowerCase().includes(q) ||
-          s.category.toLowerCase().includes(q),
-      );
-  }, [subRecipes, catFilter, search]);
+          normalizeIngredientKey(s.name).includes(q) ||
+          normalizeIngredientKey(s.category || '').includes(q),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [subRecipes, subSearch]);
 
   // ---------------- INLINE PRICE QUICK-EDIT ----------------
   const [inlineEditKey, setInlineEditKey] = useState<string | null>(null);
@@ -595,6 +729,208 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     }
   };
 
+  const handleQuickChangeProductCategory = async (
+    prod: ProductRecipeRecord,
+    nextCategory: string,
+  ) => {
+    if (!canEdit) return;
+    const clean = nextCategory.trim() || 'Sem Categoria';
+    const updated: ProductRecipeRecord = {
+      ...prod,
+      category: clean,
+      classification: clean,
+      updatedAt: new Date().toISOString(),
+    };
+    await upsertDocRecord('products', updated, {
+      actorEmail: currentUser.email,
+      actorName: currentUser.name,
+      module: 'cmv',
+      action: 'CATEGORIA_PRODUTO_ALTERADA',
+      entityType: 'Produto',
+      entityName: prod.name,
+      details: `Categoria -> ${clean}`,
+    });
+    flashToast(`"${prod.name}" movido para ${clean}.`);
+  };
+
+  // ---------------- BULK PRODUCT IMPORTER (LISTA / EXCEL / GOOGLE SHEETS) ----------------
+  const [showBulkProdModal, setShowBulkProdModal] = useState(false);
+  const [bulkProdText, setBulkProdText] = useState('');
+  const [bulkSheetUrl, setBulkSheetUrl] = useState('');
+  const [bulkSheetLoading, setBulkSheetLoading] = useState(false);
+  const [bulkSheetError, setBulkSheetError] = useState<string | null>(null);
+  const [bulkDefaultCat, setBulkDefaultCat] = useState('Sem Categoria');
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  const openBulkProdModal = () => {
+    setBulkProdText('');
+    setBulkSheetUrl('');
+    setBulkSheetError(null);
+    setBulkDefaultCat(catFilter !== 'all' ? catFilter : 'Sem Categoria');
+    setShowBulkProdModal(true);
+  };
+
+  const parsedBulkProductNames = useMemo(() => {
+    const IGNORED_HEADERS = new Set([
+      'produto',
+      'produtos',
+      'nome',
+      'item',
+      'itens',
+      'descricao',
+      'descrição',
+      'cardapio',
+      'cardápio',
+      'prato',
+      'categoria',
+    ]);
+    const existingKeys = new Set(products.map((p) => p.name.trim().toLowerCase()));
+    const seen = new Set<string>();
+    const newNames: string[] = [];
+    const skippedExisting: string[] = [];
+
+    for (const rawLine of bulkProdText.split(/\r?\n/)) {
+      const cols = rawLine.split(/\t|;/).map((c) => c.trim().replace(/^["']|["']$/g, '').trim());
+      const candidate = cols.find((c) => c.length > 0 && !/^r?\$?\s*\d+([.,]\d+)?$/i.test(c)) || '';
+      if (!candidate) continue;
+      const clean = candidate.slice(0, 160);
+      const key = clean.toLowerCase();
+      if (IGNORED_HEADERS.has(key)) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (existingKeys.has(key)) {
+        skippedExisting.push(clean);
+      } else {
+        newNames.push(clean);
+      }
+    }
+    return { newNames, skippedExisting };
+  }, [bulkProdText, products]);
+
+  const appendParsedRowsToBulkText = (rows: unknown[][]) => {
+    if (!rows.length) {
+      setBulkSheetError('Nenhuma linha encontrada na planilha.');
+      return;
+    }
+    const headerRow = rows[0].map((v) => String(v ?? '').trim().toLowerCase());
+    let nameColIdx = headerRow.findIndex((h) =>
+      ['produto', 'produtos', 'nome', 'item', 'itens', 'descricao', 'descrição', 'cardapio', 'cardápio'].some(
+        (kw) => h === kw || h.includes(kw),
+      ),
+    );
+    const hasHeader = nameColIdx >= 0;
+    if (nameColIdx < 0) nameColIdx = 0;
+
+    const extracted: string[] = [];
+    rows.slice(hasHeader ? 1 : 0).forEach((row) => {
+      const cell = String(row[nameColIdx] ?? '').trim();
+      if (cell) extracted.push(cell);
+    });
+
+    if (extracted.length === 0) {
+      setBulkSheetError('Não encontrei nomes de produtos válidos na coluna selecionada.');
+      return;
+    }
+    setBulkSheetError(null);
+    setBulkProdText((prev) => (prev.trim() ? `${prev.trim()}\n${extracted.join('\n')}` : extracted.join('\n')));
+  };
+
+  const handleBulkFileUpload = async (file: File) => {
+    setBulkSheetError(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const firstSheet = wb.SheetNames[0];
+      if (!firstSheet) {
+        setBulkSheetError('A planilha enviada não possui abas válidas.');
+        return;
+      }
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[firstSheet], { header: 1 });
+      appendParsedRowsToBulkText(rows);
+    } catch {
+      setBulkSheetError('Erro ao ler o arquivo. Envie um arquivo .xlsx, .xls ou .csv válido.');
+    }
+  };
+
+  const handleFetchGoogleSheetUrl = async () => {
+    const raw = bulkSheetUrl.trim();
+    if (!raw) return;
+    const idMatch = raw.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+    if (!idMatch) {
+      setBulkSheetError('Link inválido. Cole a URL completa do Google Sheets.');
+      return;
+    }
+    const gidMatch = raw.match(/[?&#]gid=(\d+)/);
+    const gid = gidMatch ? gidMatch[1] : '0';
+    const csvUrl = `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv&gid=${gid}`;
+
+    setBulkSheetLoading(true);
+    setBulkSheetError(null);
+    try {
+      const res = await fetch(csvUrl);
+      if (!res.ok) {
+        throw new Error('HTTP ' + res.status);
+      }
+      const text = await res.text();
+      if (text.trim().startsWith('<!DOCTYPE') || text.includes('ServiceLogin')) {
+        throw new Error('Planilha privada');
+      }
+      const wb = XLSX.read(text, { type: 'string' });
+      const firstSheet = wb.SheetNames[0];
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[firstSheet], { header: 1 });
+      appendParsedRowsToBulkText(rows);
+    } catch {
+      setBulkSheetError(
+        'Planilha privada ou bloqueada para leitura direta. Compartilhe como "Qualquer pessoa com o link (Leitor)" ou apenas copie a coluna de nomes no Google Sheets e cole na caixa abaixo!',
+      );
+    } finally {
+      setBulkSheetLoading(false);
+    }
+  };
+
+  const handleConfirmBulkImportProducts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit || parsedBulkProductNames.newNames.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const now = new Date().toISOString();
+      const chosenCat = bulkDefaultCat.trim() || 'Sem Categoria';
+      const batchId = Date.now().toString(36);
+      const newRecords: ProductRecipeRecord[] = parsedBulkProductNames.newNames.map((name, idx) => ({
+        id: `prod_${slugCatId(name).slice(0, 32) || 'item'}_${batchId}_${idx}`,
+        name,
+        classification: chosenCat,
+        category: chosenCat,
+        items: [],
+        packagingItems: [],
+        storePrice: 0,
+        ifoodPrice: 0,
+        expressPrice: 0,
+        targetMarkup: cmvSettings.cards.store.markupDivisor,
+        storeMarkupKey: 'store',
+        deliveryMarkupKey: 'delivery',
+        storeMarkupConfirmed: false,
+        deliveryMarkupConfirmed: false,
+        updatedAt: now,
+      }));
+
+      await upsertBatchRecords('products', newRecords, {
+        actorEmail: currentUser.email,
+        actorName: currentUser.name,
+        module: 'cmv',
+        action: 'PRODUTOS_IMPORTADOS_LOTE',
+        entityType: 'Cardápio',
+        entityName: `${newRecords.length} produto(s)`,
+        details: `Categoria inicial: ${chosenCat}`,
+      });
+
+      setShowBulkProdModal(false);
+      flashToast(`${newRecords.length} produto(s) inserido(s) com sucesso!`);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const openPromoComboEditor = (prod: ProductRecipeRecord) => {
     setEditingPromoProd(prod);
     setPromoPctInput(String(prod.promoDiscountPct ?? 0));
@@ -677,6 +1013,14 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       ? { ...(editingIng?.storeCostOverrides || {}), [activeStoreFilter!]: enteredCostPerKg }
       : editingIng?.storeCostOverrides;
 
+    const currentYm = now.slice(0, 7);
+    const nextPrices = { ...(editingIng?.prices || {}) };
+    if (!isStoreOverrideMode && nextGlobalCostPerKg > 0) {
+      if (!editingIng || nextGlobalCostPerKg !== editingIng.costPerKg || Object.keys(nextPrices).length === 0) {
+        nextPrices[currentYm] = nextGlobalCostPerKg;
+      }
+    }
+
     const record: IngredientRecord = {
       id: editingIng?.id || `ing_${Date.now()}`,
       sku: editingIng?.sku,
@@ -692,7 +1036,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       currentStock: editingIng?.currentStock,
       minStock: editingIng?.minStock,
       supplier: ingSupplier.trim() || undefined,
-      prices: editingIng?.prices || {},
+      prices: nextPrices,
       storeCostManual: editingIng?.storeCostManual,
       storeCostOverrides: nextOverrides,
       updatedAt: now,
@@ -889,6 +1233,9 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
   const [addItemSourceType, setAddItemSourceType] = useState<'ingredient' | 'subrecipe' | 'product'>('ingredient');
   const [addItemSourceId, setAddItemSourceId] = useState('');
+  const [addItemSearch, setAddItemSearch] = useState('');
+  const [addItemDropdownOpen, setAddItemDropdownOpen] = useState(false);
+  const [relinkSearch, setRelinkSearch] = useState('');
   const [addItemWeight, setAddItemWeight] = useState('50');
   const [addItemChannel, setAddItemChannel] = useState<'all' | 'loja' | 'delivery' | 'express'>('all');
 
@@ -899,8 +1246,12 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const openProdEditor = (prod?: ProductRecipeRecord) => {
     setEditingProd(prod || null);
     setPName(prod?.name || '');
-    setPClass(prod?.classification || 'Crepe Mega');
-    setPCat(prod?.category || productCategories[0] || 'Classicos');
+    const defaultCat =
+      catFilter !== 'all' && catFilter !== 'Sem Categoria'
+        ? catFilter
+        : productCategories[0] || 'Crepe Mega Salgados';
+    setPClass(prod?.classification || defaultCat);
+    setPCat(prod?.category || defaultCat);
     const override =
       activeStoreFilter && prod?.storeOverrides
         ? prod.storeOverrides[activeStoreFilter]
@@ -928,8 +1279,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       prod?.packagingItems ? prod.packagingItems.map((pk) => ({ ...pk })) : [],
     );
     setLinkingIdx(null);
+    setRelinkSearch('');
     setAddItemSourceType('ingredient');
-    setAddItemSourceId(ingredients[0]?.id || '');
+    setAddItemSourceId('');
+    setAddItemSearch('');
+    setAddItemDropdownOpen(false);
     setAddItemWeight('50');
     setShowProdModal(true);
   };
@@ -939,7 +1293,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     if (w <= 0) return;
 
     if (addItemSourceType === 'subrecipe') {
-      const sub = subRecipes.find((s) => s.id === addItemSourceId);
+      const sub = effectiveSubRecipes.find((s) => s.id === addItemSourceId) || subRecipes.find((s) => s.id === addItemSourceId);
       if (!sub) return;
       const cost = Number((w * sub.costPerUnit).toFixed(2));
       setPItems((prev) => [
@@ -954,6 +1308,9 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
           itemType: 'subrecipe',
         },
       ]);
+      setAddItemSourceId('');
+      setAddItemSearch('');
+      setAddItemDropdownOpen(false);
     } else if (addItemSourceType === 'product') {
       const refProd = products.find((p) => p.id === addItemSourceId);
       if (!refProd || refProd.id === editingProd?.id) return;
@@ -971,8 +1328,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
           itemType: 'product',
         },
       ]);
+      setAddItemSourceId('');
+      setAddItemSearch('');
+      setAddItemDropdownOpen(false);
     } else {
-      const ing = ingredients.find((i) => i.id === addItemSourceId);
+      const ing = effectiveIngredients.find((i) => i.id === addItemSourceId) || ingredients.find((i) => i.id === addItemSourceId);
       if (!ing) return;
       const lossMult = 1 + (ing.lossFactor || 0);
       const cost = Number((w * ing.cost * lossMult).toFixed(2));
@@ -989,13 +1349,16 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
           itemType: 'ingredient',
         },
       ]);
+      setAddItemSourceId('');
+      setAddItemSearch('');
+      setAddItemDropdownOpen(false);
     }
   };
 
   const handleRelinkRecipeItem = (idx: number, sourceValue: string) => {
     const [kind, id] = sourceValue.split('::');
     if (kind === 'sub') {
-      const sub = subRecipes.find((s) => s.id === id);
+      const sub = effectiveSubRecipes.find((s) => s.id === id) || subRecipes.find((s) => s.id === id);
       if (!sub) return;
       setPItems((prev) =>
         prev.map((it, i) =>
@@ -1012,7 +1375,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         ),
       );
     } else if (kind === 'ing') {
-      const ing = ingredients.find((x) => x.id === id);
+      const ing = effectiveIngredients.find((x) => x.id === id) || ingredients.find((x) => x.id === id);
       if (!ing) return;
       const normU = normalizeIngredientKey(ing.unit);
       const nextUnit = normU === 'kg' ? 'g' : normU === 'l' || normU === 'lt' ? 'ml' : ing.unit;
@@ -1032,6 +1395,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       );
     }
     setLinkingIdx(null);
+    setRelinkSearch('');
   };
 
   const handleAddPkgItem = () => {
@@ -1184,6 +1548,8 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const [subRendimento, setSubRendimento] = useState('1000');
   const [subItems, setSubItems] = useState<SubRecipeItemRecord[]>([]);
   const [subAddIngId, setSubAddIngId] = useState('');
+  const [subAddIngSearch, setSubAddIngSearch] = useState('');
+  const [subAddDropdownOpen, setSubAddDropdownOpen] = useState(false);
   const [subAddQty, setSubAddQty] = useState('100');
 
   const [batchLinkSub, setBatchLinkSub] = useState<SubRecipeRecord | null>(null);
@@ -1202,7 +1568,9 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setSubPerdaGrama(String(sub?.perdaGrama ?? 0));
     setSubRendimento(String(sub?.rendimento ?? 1000));
     setSubItems(sub?.items ? sub.items.map((it) => ({ ...it })) : []);
-    setSubAddIngId(ingredients[0]?.id || '');
+    setSubAddIngId('');
+    setSubAddIngSearch('');
+    setSubAddDropdownOpen(false);
     setSubAddQty('100');
     setShowSubModal(true);
   };
@@ -1215,7 +1583,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   };
 
   const handleAddSubItem = () => {
-    const ing = ingredients.find((i) => i.id === subAddIngId);
+    const ing = effectiveIngredients.find((i) => i.id === subAddIngId) || ingredients.find((i) => i.id === subAddIngId);
     const qty = Number(subAddQty.replace(',', '.')) || 0;
     if (!ing || qty <= 0) return;
     const lossMult = 1 + (ing.lossFactor || 0);
@@ -1231,7 +1599,100 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         cost,
       },
     ]);
+    setSubAddIngId('');
+    setSubAddIngSearch('');
+    setSubAddDropdownOpen(false);
   };
+
+  const filterPickerList = <T extends { id: string; name: string; meta: string }>(
+    list: T[],
+    query: string,
+  ): T[] => {
+    const qNorm = normalizeIngredientKey(query);
+    const sorted = [...list].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    if (!qNorm) return sorted;
+    const tokens = qNorm.split(' ').filter(Boolean);
+    const scored: { item: T; rank: number }[] = [];
+    for (const item of sorted) {
+      const nameNorm = normalizeIngredientKey(item.name);
+      const hay = `${nameNorm} ${normalizeIngredientKey(item.meta)}`;
+      if (!tokens.every((t) => hay.includes(t))) continue;
+      const rank = nameNorm.startsWith(qNorm) ? 0 : nameNorm.includes(qNorm) ? 1 : 2;
+      scored.push({ item, rank });
+    }
+    scored.sort((a, b) => a.rank - b.rank || a.item.name.localeCompare(b.item.name, 'pt-BR'));
+    return scored.map((s) => s.item);
+  };
+
+  const prodPickerOptions = useMemo(() => {
+    if (addItemSourceType === 'subrecipe') {
+      return effectiveSubRecipes.map((s) => ({
+        id: s.id,
+        name: s.name,
+        meta: `${s.category || 'Sub-Receita'} · R$ ${s.costPerUnit.toFixed(4)}/${s.unit}`,
+      }));
+    }
+    if (addItemSourceType === 'product') {
+      return products
+        .filter((p) => p.id !== editingProd?.id)
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          meta: `${p.category || p.classification || 'Produto'} · ${formatBRL(productSummaries.get(p.id)?.storeItemsCost || 0)}`,
+        }));
+    }
+    return effectiveIngredients.map((i) => ({
+      id: i.id,
+      name: i.name,
+      meta: `${i.category || 'Insumo'} · ${formatBRL(i.costPerKg)}/${i.unit}`,
+    }));
+  }, [addItemSourceType, effectiveIngredients, effectiveSubRecipes, products, editingProd, productSummaries]);
+
+  const filteredProdPickerOptions = useMemo(
+    () => filterPickerList(prodPickerOptions, addItemSearch),
+    [prodPickerOptions, addItemSearch],
+  );
+
+  const selectedProdPickerOption = useMemo(
+    () => prodPickerOptions.find((o) => o.id === addItemSourceId) || null,
+    [prodPickerOptions, addItemSourceId],
+  );
+
+  const subIngPickerOptions = useMemo(
+    () =>
+      effectiveIngredients.map((i) => ({
+        id: i.id,
+        name: i.name,
+        meta: `${i.category || 'Insumo'} · ${formatBRL(i.costPerKg)}/${i.unit}`,
+      })),
+    [effectiveIngredients],
+  );
+
+  const filteredSubIngOptions = useMemo(
+    () => filterPickerList(subIngPickerOptions, subAddIngSearch),
+    [subIngPickerOptions, subAddIngSearch],
+  );
+
+  const selectedSubIngOption = useMemo(
+    () => subIngPickerOptions.find((o) => o.id === subAddIngId) || null,
+    [subIngPickerOptions, subAddIngId],
+  );
+
+  const filteredRelinkOptions = useMemo(() => {
+    const combined = [
+      ...effectiveSubRecipes.map((s) => ({
+        id: `sub::${s.id}`,
+        name: s.name,
+        meta: `Sub-Receita · R$ ${s.costPerUnit.toFixed(4)}/${s.unit}`,
+      })),
+      ...effectiveIngredients.map((ing) => ({
+        id: `ing::${ing.id}`,
+        name: ing.name,
+        meta: `${ing.category || 'Insumo'} · ${formatBRL(ing.costPerKg)}/${ing.unit}`,
+      })),
+    ];
+    return filterPickerList(combined, relinkSearch).slice(0, 60);
+  }, [effectiveSubRecipes, effectiveIngredients, relinkSearch]);
 
   const draftSubMetrics = useMemo(() => {
     const bruto = Number(subPesoBruto.replace(',', '.')) || 0;
@@ -1411,18 +1872,105 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
   const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = catInputName.trim();
+    const clean = catInputName.trim().slice(0, 80);
     if (!clean) return;
-    const id = `cat_${catType}_${clean.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now().toString(36)}`;
+    const maxOrder = cmvCategories
+      .filter((c) => c.type === catType)
+      .reduce((acc, c) => Math.max(acc, c.sortOrder ?? 0), 0);
+    const id = `cat_${catType}_${slugCatId(clean)}_${Date.now().toString(36)}`;
     await upsertDocRecord('cmv_categories', {
       id,
       name: clean,
       type: catType,
-      sortOrder: cmvCategories.length + 1,
+      sortOrder: maxOrder + 1,
       updatedAt: new Date().toISOString(),
     });
     setCatInputName('');
     flashToast(`Categoria "${clean}" criada.`);
+  };
+
+  const handleDeleteProductCategory = async (catName: string) => {
+    if (!canAdmin) return;
+    const targetKey = catName.trim().toLowerCase();
+    if (!targetKey || targetKey === 'sem categoria') return;
+    setCatDeleteBusy(true);
+    try {
+      const now = new Date().toISOString();
+      const affectedProducts = products.filter(
+        (p) =>
+          (p.category || '').trim().toLowerCase() === targetKey ||
+          (p.classification || '').trim().toLowerCase() === targetKey,
+      );
+      if (affectedProducts.length > 0) {
+        await upsertBatchRecords(
+          'products',
+          affectedProducts.map((p) => ({
+            ...p,
+            category: 'Sem Categoria',
+            classification: 'Sem Categoria',
+            updatedAt: now,
+          })),
+        );
+      }
+      const matchingDocs = cmvCategories.filter(
+        (c) => c.type === 'product' && c.name.trim().toLowerCase() === targetKey,
+      );
+      for (const d of matchingDocs) {
+        await deleteDocRecord('cmv_categories', d.id);
+      }
+      if (catFilter.trim().toLowerCase() === targetKey) {
+        setCatFilter('all');
+      }
+      setConfirmDeleteCatName(null);
+      flashToast(
+        affectedProducts.length > 0
+          ? `Categoria "${catName}" excluída (${affectedProducts.length} produto(s) movido(s) para Sem Categoria).`
+          : `Categoria "${catName}" excluída.`,
+      );
+    } finally {
+      setCatDeleteBusy(false);
+    }
+  };
+
+  const handleReorderProductCategories = async (sourceName: string, targetName: string) => {
+    if (!canEdit) return;
+    const srcKey = sourceName.trim().toLowerCase();
+    const tgtKey = targetName.trim().toLowerCase();
+    if (!srcKey || !tgtKey || srcKey === tgtKey) return;
+
+    const orderedNames = classificationChips
+      .map((c) => c.name)
+      .filter((n) => n.trim().toLowerCase() !== 'sem categoria');
+    const fromIdx = orderedNames.findIndex((n) => n.trim().toLowerCase() === srcKey);
+    const toIdx = orderedNames.findIndex((n) => n.trim().toLowerCase() === tgtKey);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+
+    const nextNames = [...orderedNames];
+    const [moved] = nextNames.splice(fromIdx, 1);
+    nextNames.splice(toIdx, 0, moved);
+
+    setOptimisticCatOrder(nextNames);
+
+    const now = new Date().toISOString();
+    const existingByKey = new Map<string, CmvCategoryRecord>();
+    cmvCategories
+      .filter((c) => c.type === 'product')
+      .forEach((c) => existingByKey.set(c.name.trim().toLowerCase(), c));
+
+    const docsToSave: CmvCategoryRecord[] = nextNames.map((name, idx) => {
+      const existing = existingByKey.get(name.trim().toLowerCase());
+      return {
+        id: existing?.id || `cat_prod_${slugCatId(name)}_${idx}`,
+        name: existing?.name || name,
+        type: 'product',
+        alertThresholdPct: existing?.alertThresholdPct,
+        sortOrder: idx + 1,
+        updatedAt: now,
+      };
+    });
+
+    await upsertBatchRecords('cmv_categories', docsToSave);
+    flashToast(`Ordem das categorias atualizada.`);
   };
 
   const handleRenameCategoryCascade = async (
@@ -1852,54 +2400,6 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         ? 'express'
         : 'loja';
 
-  const pricingChanStats = useMemo(() => {
-    let confirmed = 0;
-    let cmvAcc = 0;
-    let cmvCnt = 0;
-    let belowSug = 0;
-    for (const p of filteredProducts) {
-      const s = productSummaries.get(p.id);
-      if (!s) continue;
-      const isConf =
-        pricingChan === 'delivery'
-          ? Boolean(p.deliveryMarkupConfirmed)
-          : Boolean(p.storeMarkupConfirmed);
-      if (isConf) confirmed += 1;
-
-      const price =
-        pricingChan === 'delivery'
-          ? s.activeIfoodPrice
-          : pricingChan === 'express'
-            ? s.activeExpressPrice
-            : s.activeStorePrice;
-      const sug =
-        pricingChan === 'delivery'
-          ? s.suggestedIfoodPrice
-          : pricingChan === 'express'
-            ? s.suggestedExpressPrice
-            : s.suggestedStorePrice;
-      const cmv =
-        pricingChan === 'delivery'
-          ? s.ifoodCmvPct
-          : pricingChan === 'express'
-            ? s.expressCmvPct
-            : s.storeCmvPct;
-
-      if (price > 0) {
-        cmvAcc += cmv;
-        cmvCnt += 1;
-      }
-      if (price > 0 && sug > price + 0.5) {
-        belowSug += 1;
-      }
-    }
-    return {
-      confirmed,
-      avgCmv: cmvCnt > 0 ? cmvAcc / cmvCnt : 0,
-      belowSug,
-    };
-  }, [filteredProducts, productSummaries, pricingChan]);
-
   const exportChannel: FichaChannel = isPricingTab ? pricingChan : fichaChannel;
   const channelLabel =
     exportChannel === 'delivery'
@@ -1985,29 +2485,48 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 'crepelocks-360-precificacao',
                 filteredProducts.map((p) => {
                   const s = productSummaries.get(p.id)!;
-                  return {
-                    Produto: p.name,
-                    Classificacao: p.classification,
-                    Categoria: p.category,
-                    'Custo Insumos Loja': s.storeItemsCost,
-                    'Embalagem Loja': s.storePkgCost,
-                    'Custo Total Loja': s.totalStoreCost,
-                    'Markup Loja': s.appliedStoreMarkup.divisor,
-                    'Sugerido Loja': s.suggestedStorePrice,
-                    'Preco Loja': s.activeStorePrice,
-                    'CMV Loja %': s.storeCmvPct,
-                    'Custo Insumos Delivery': s.deliveryItemsCost,
-                    'Embalagem Delivery': s.deliveryPkgCost,
-                    'Custo Total Delivery': s.totalIfoodCost,
-                    'Markup Delivery': s.appliedDeliveryMarkup.divisor,
-                    'Sugerido Delivery': s.suggestedIfoodPrice,
-                    'Preco Delivery': s.activeIfoodPrice,
-                    'CMV Delivery %': s.ifoodCmvPct,
-                    'Custo Total Express': s.totalExpressCost,
-                    'Sugerido Express': s.suggestedExpressPrice,
-                    'Preco Express': s.activeExpressPrice,
-                    'CMV Express %': s.expressCmvPct,
-                  };
+                  return isPricingTab
+                    ? {
+                        Produto: p.name,
+                        Classificacao: p.classification,
+                        Categoria: p.category,
+                        'Custo Insumos Loja': s.storeItemsCost,
+                        'Embalagem Loja': s.storePkgCost,
+                        'Custo Total Loja': s.totalStoreCost,
+                        'Markup Loja': s.appliedStoreMarkup.divisor,
+                        'Sugerido Loja': s.suggestedStorePrice,
+                        'Preco Loja': s.activeStorePrice,
+                        'CMV Loja %': s.storeCmvPct,
+                        'Custo Insumos Delivery': s.deliveryItemsCost,
+                        'Embalagem Delivery': s.deliveryPkgCost,
+                        'Custo Total Delivery': s.totalIfoodCost,
+                        'Markup Delivery': s.appliedDeliveryMarkup.divisor,
+                        'Sugerido Delivery': s.suggestedIfoodPrice,
+                        'Preco Delivery': s.activeIfoodPrice,
+                        'CMV Delivery %': s.ifoodCmvPct,
+                        'Custo Total Express': s.totalExpressCost,
+                        'Sugerido Express': s.suggestedExpressPrice,
+                        'Preco Express': s.activeExpressPrice,
+                        'CMV Express %': s.expressCmvPct,
+                      }
+                    : {
+                        Produto: p.name,
+                        Classificacao: p.classification,
+                        Categoria: p.category,
+                        'Custo Insumos Loja': s.storeItemsCost,
+                        'Embalagem Loja': s.storePkgCost,
+                        'Custo Total Loja': s.totalStoreCost,
+                        'Preco Loja': s.activeStorePrice,
+                        'CMV Loja %': s.storeCmvPct,
+                        'Custo Insumos Delivery': s.deliveryItemsCost,
+                        'Embalagem Delivery': s.deliveryPkgCost,
+                        'Custo Total Delivery': s.totalIfoodCost,
+                        'Preco Delivery': s.activeIfoodPrice,
+                        'CMV Delivery %': s.ifoodCmvPct,
+                        'Custo Total Express': s.totalExpressCost,
+                        'Preco Express': s.activeExpressPrice,
+                        'CMV Express %': s.expressCmvPct,
+                      };
                 }),
               )
             }
@@ -2020,19 +2539,31 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
             type="button"
             onClick={() =>
               exportTableToPdf(
-                'Precificação & Fichas Técnicas — Crepelocks 360',
+                isPricingTab
+                  ? 'Precificação — Crepelocks 360'
+                  : 'Fichas Técnicas — Crepelocks 360',
                 `Unidade: ${activeStoreLabel} · Canal: ${channelLabel}`,
-                [
-                  'Produto',
-                  'Categoria',
-                  'Insumos',
-                  'Emb.',
-                  'Custo Total',
-                  'Markup',
-                  'Sugerido',
-                  'Preço Venda',
-                  'CMV %',
-                ],
+                isPricingTab
+                  ? [
+                      'Produto',
+                      'Categoria',
+                      'Insumos',
+                      'Emb.',
+                      'Custo Total',
+                      'Markup',
+                      'Sugerido',
+                      'Preço Venda',
+                      'CMV %',
+                    ]
+                  : [
+                      'Produto',
+                      'Categoria',
+                      'Insumos',
+                      'Emb.',
+                      'Custo Total',
+                      'Preço Venda',
+                      'CMV %',
+                    ],
                 filteredProducts.slice(0, 140).map((p) => {
                   const s = productSummaries.get(p.id)!;
                   const ins =
@@ -2075,19 +2606,29 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                       : exportChannel === 'express'
                         ? s.expressCmvPct
                         : s.storeCmvPct;
-                  return [
-                    p.name,
-                    p.classification || p.category,
-                    formatBRL(ins),
-                    formatBRL(emb),
-                    formatBRL(tot),
-                    formatMarkupX(mk),
-                    formatBRL(sug),
-                    formatBRL(pr),
-                    formatPct(cmv),
-                  ];
+                  return isPricingTab
+                    ? [
+                        p.name,
+                        p.classification || p.category,
+                        formatBRL(ins),
+                        formatBRL(emb),
+                        formatBRL(tot),
+                        formatMarkupX(mk),
+                        formatBRL(sug),
+                        formatBRL(pr),
+                        formatPct(cmv),
+                      ]
+                    : [
+                        p.name,
+                        p.classification || p.category,
+                        formatBRL(ins),
+                        formatBRL(emb),
+                        formatBRL(tot),
+                        formatBRL(pr),
+                        formatPct(cmv),
+                      ];
                 }),
-                'crepelocks-360-precificacao',
+                isPricingTab ? 'crepelocks-360-precificacao' : 'crepelocks-360-fichas-tecnicas',
               )
             }
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 dark:border-[#223125] dark:bg-[#0B120D]"
@@ -2101,35 +2642,190 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       {/* ===================== TABS: PRECIFICAÇÃO POR CANAL (DELIVERY / LOJA / EXPRESS) ===================== */}
       {isPricingTab && (
         <div className="space-y-4">
-          {/* Quick Channel Summary Strip (NO Lucro Estimado, NO Markup Real) */}
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-[#E2E7E2] bg-white px-4 py-3 dark:border-[#223125] dark:bg-[#121C14]">
-              <p className="text-[11px] font-medium text-slate-500">
-                SKUs — {pricingChan === 'delivery' ? 'Delivery' : pricingChan === 'express' ? 'Express' : 'Loja Física'}
-              </p>
-              <p className="mt-0.5 font-mono text-xl font-bold tabular-nums">{filteredProducts.length}</p>
+          {/* Categorias do Cardápio em Cards (4 colunas, clique e arrasta + exclusão) */}
+          <div className="rounded-xl border border-[#E2E7E2] bg-white p-4 dark:border-[#223125] dark:bg-[#121C14]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  Categorias do Cardápio ({classificationChips.length})
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Clique para filtrar os produtos · Clique e arraste pelo ícone à esquerda para mudar a ordem
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCatFilter('all')}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    catFilter === 'all'
+                      ? 'border-[#193920] bg-[#193920] text-white'
+                      : 'border-[#E2E7E2] bg-[#F6F8F6] text-slate-700 hover:bg-white dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-200'
+                  }`}
+                >
+                  Todas ({products.length})
+                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatType('product');
+                      setShowCatModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#193920]/30 bg-[#EBF3EC] px-3 py-1.5 text-xs font-semibold text-[#193920] hover:bg-[#DCEBDD] dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Nova Categoria
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="rounded-xl border border-[#E2E7E2] bg-white px-4 py-3 dark:border-[#223125] dark:bg-[#121C14]">
-              <p className="text-[11px] font-medium text-slate-500">
-                Markups Confirmados ({pricingChan === 'delivery' ? 'Delivery' : pricingChan === 'express' ? 'Express' : 'Loja'})
-              </p>
-              <p className="mt-0.5 font-mono text-xl font-bold tabular-nums text-[#193920] dark:text-emerald-400">
-                {pricingChanStats.confirmed} / {filteredProducts.length}
-              </p>
-            </div>
-            <div className="rounded-xl border border-[#E2E7E2] bg-white px-4 py-3 dark:border-[#223125] dark:bg-[#121C14]">
-              <p className="text-[11px] font-medium text-slate-500">
-                CMV Médio ({pricingChan === 'delivery' ? 'Delivery' : pricingChan === 'express' ? 'Express' : 'Loja'})
-              </p>
-              <p className="mt-0.5 font-mono text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                {formatPct(pricingChanStats.avgCmv)}
-              </p>
-            </div>
-            <div className="rounded-xl border border-[#E2E7E2] bg-white px-4 py-3 dark:border-[#223125] dark:bg-[#121C14]">
-              <p className="text-[11px] font-medium text-slate-500">Abaixo do Sugerido</p>
-              <p className="mt-0.5 font-mono text-xl font-bold tabular-nums text-amber-700 dark:text-amber-400">
-                {pricingChanStats.belowSug}
-              </p>
+
+            <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {classificationChips.map((chip) => {
+                const isSelected = catFilter.trim().toLowerCase() === chip.name.trim().toLowerCase();
+                const isVirtualUnassigned = chip.name.trim().toLowerCase() === 'sem categoria';
+                const isDraggable = canEdit && !isVirtualUnassigned;
+                const isDragging = draggedCatName === chip.name;
+                const isDragOver = dragOverCatName === chip.name && draggedCatName !== chip.name;
+                const isConfirmingDel = confirmDeleteCatName === chip.name;
+
+                return (
+                  <div
+                    key={chip.name}
+                    role="button"
+                    tabIndex={0}
+                    draggable={isDraggable}
+                    onClick={() => {
+                      setConfirmDeleteCatName(null);
+                      setCatFilter(isSelected ? 'all' : chip.name);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setConfirmDeleteCatName(null);
+                        setCatFilter(isSelected ? 'all' : chip.name);
+                      }
+                    }}
+                    onDragStart={(e) => {
+                      if (!isDraggable) return;
+                      setDraggedCatName(chip.name);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', chip.name);
+                    }}
+                    onDragOver={(e) => {
+                      if (!isDraggable || !draggedCatName) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverCatName !== chip.name) {
+                        setDragOverCatName(chip.name);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverCatName === chip.name) {
+                        setDragOverCatName(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (!isDraggable) return;
+                      const src = draggedCatName || e.dataTransfer.getData('text/plain');
+                      setDraggedCatName(null);
+                      setDragOverCatName(null);
+                      if (src && src !== chip.name) {
+                        handleReorderProductCategories(src, chip.name);
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setDraggedCatName(null);
+                      setDragOverCatName(null);
+                    }}
+                    title={chip.name}
+                    className={`group flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-all select-none ${
+                      isSelected
+                        ? 'border-[#193920] bg-[#193920] text-white dark:border-emerald-500 dark:bg-emerald-900'
+                        : 'border-[#E2E7E2] bg-[#F6F8F6] hover:bg-white dark:border-[#223125] dark:bg-[#0B120D]'
+                    } ${isDragging ? 'opacity-50 scale-[0.98]' : ''} ${
+                      isDragOver ? 'ring-2 ring-[#193920] border-dashed dark:ring-emerald-400' : ''
+                    } ${isDraggable ? 'cursor-pointer' : 'cursor-pointer'}`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      {isDraggable && (
+                        <GripVertical
+                          className={`h-3.5 w-3.5 shrink-0 cursor-grab active:cursor-grabbing ${
+                            isSelected ? 'text-emerald-200' : 'text-slate-400'
+                          }`}
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`truncate text-xs font-bold ${
+                            isSelected ? 'text-white' : 'text-slate-900 dark:text-slate-100'
+                          }`}
+                        >
+                          {chip.name}
+                        </p>
+                        <p
+                          className={`truncate text-[10px] ${
+                            isSelected ? 'text-emerald-100' : 'text-slate-500'
+                          }`}
+                        >
+                          {chip.count === 0
+                            ? 'Sem produtos vinculados'
+                            : `${chip.count} ${chip.count === 1 ? 'produto' : 'produtos'}`}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className={`font-mono text-xs font-bold tabular-nums ${
+                          isSelected ? 'text-white' : 'text-[#193920] dark:text-emerald-400'
+                        }`}
+                      >
+                        {chip.count}
+                      </span>
+                      {canAdmin && !isVirtualUnassigned && (
+                        isConfirmingDel ? (
+                          <button
+                            type="button"
+                            disabled={catDeleteBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteProductCategory(chip.name);
+                            }}
+                            title="Confirmar exclusão da categoria"
+                            className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                          >
+                            Excluir?
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={catDeleteBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (chip.count === 0) {
+                                handleDeleteProductCategory(chip.name);
+                              } else {
+                                setConfirmDeleteCatName(chip.name);
+                              }
+                            }}
+                            title={`Excluir categoria "${chip.name}"`}
+                            className={`rounded p-1 transition-colors ${
+                              isSelected
+                                ? 'text-emerald-100 hover:bg-red-600 hover:text-white'
+                                : 'text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400'
+                            }`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -2138,7 +2834,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                  Precificação {pricingChan === 'delivery' ? 'Delivery / iFood' : pricingChan === 'express' ? 'Express' : 'Loja Física'} · Sugerido = Custo Total × Markup · CMV = Custo ÷ Venda
+                  Regras de Markup — {pricingChan === 'delivery' ? 'Delivery / iFood' : pricingChan === 'express' ? 'Express' : 'Loja Física'} · Sugerido = Custo Total × Markup
                 </p>
                 <p className="text-[11px] text-slate-500">
                   Escolha um dos 4 cards de markup abaixo e confirme o vínculo em lote para este canal
@@ -2192,8 +2888,8 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E7E2] bg-white p-4 dark:border-[#223125] dark:bg-[#121C14]">
-            <div className="relative min-w-[220px] flex-1">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#E2E7E2] bg-white p-4 dark:border-[#223125] dark:bg-[#121C14]">
+            <div className="relative min-w-[200px] flex-1">
               <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
               <input
                 type="text"
@@ -2215,6 +2911,26 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 </option>
               ))}
             </select>
+            {canEdit && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openProdEditor()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap hover:bg-[#122B18]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Novo Produto
+                </button>
+                <button
+                  type="button"
+                  onClick={openBulkProdModal}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#193920]/30 bg-[#EBF3EC] px-3.5 py-2 text-xs font-semibold text-[#193920] whitespace-nowrap hover:bg-[#DCEBDD] dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Importar Lista / Planilha
+                </button>
+              </>
+            )}
             {canAdmin && (
               <button
                 type="button"
@@ -2229,7 +2945,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                         : 'store',
                   );
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap hover:bg-[#122B18]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 whitespace-nowrap hover:bg-[#F6F8F6] dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-200"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 Aplicar Sugeridos ({pricingChan === 'delivery' ? 'Delivery' : pricingChan === 'express' ? 'Express' : 'Loja'})
@@ -2328,13 +3044,31 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                           <button
                             type="button"
                             onClick={() => openProdEditor(prod)}
-                            className="text-left font-medium text-slate-900 hover:text-[#193920] hover:underline dark:text-slate-100 dark:hover:text-emerald-400"
+                            className="block text-left font-medium text-slate-900 hover:text-[#193920] hover:underline dark:text-slate-100 dark:hover:text-emerald-400"
                           >
                             {prod.name}
                           </button>
-                          <p className="text-[11px] text-slate-500">
-                            {prod.classification} · {prod.category}
-                          </p>
+                          {canEdit ? (
+                            <select
+                              value={prod.category || prod.classification || 'Sem Categoria'}
+                              onChange={(e) =>
+                                handleQuickChangeProductCategory(prod, e.target.value)
+                              }
+                              aria-label={`Categoria de ${prod.name}`}
+                              className="mt-1 max-w-[230px] rounded border border-[#E2E7E2] bg-[#F6F8F6] px-1.5 py-0.5 text-[11px] text-slate-600 dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-300"
+                            >
+                              <option value="Sem Categoria">Sem Categoria</option>
+                              {productCategories.map((c) => (
+                                <option key={c} value={c}>
+                                  {c}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <p className="text-[11px] text-slate-500">
+                              {prod.category || prod.classification || 'Sem Categoria'}
+                            </p>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
                           {formatBRL(itemsCost)}
@@ -2619,7 +3353,6 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 {(
                   [
                     ['all', `Todos (${diagCounts.all})`],
-                    ['below_suggested', `Preço Abaixo do Markup (${diagCounts.belowSuggested})`],
                     ['over_cmv', `CMV > 32% (${diagCounts.overCmv})`],
                     ['unlinked', `Sem Vínculo (${diagCounts.unlinked})`],
                   ] as Array<[DiagnosticFilter, string]>
@@ -2666,8 +3399,6 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                       {fichaChannel === 'delivery' ? 'Emb. Delivery' : 'Emb. Loja'}
                     </th>
                     <th className="px-4 py-3 text-right">Custo Total</th>
-                    <th className="px-4 py-3">Markup Usado</th>
-                    <th className="px-4 py-3 text-right">Sugerido (Custo × Markup)</th>
                     <th className="px-4 py-3 text-right">Preço Venda*</th>
                     <th className="px-4 py-3 text-right">CMV (Custo ÷ Venda)</th>
                     <th className="px-4 py-3 text-right">Composição</th>
@@ -2704,19 +3435,6 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                       : isExp
                         ? summary.expressCmvPct
                         : summary.storeCmvPct;
-                    const chSuggested = isDel
-                      ? summary.suggestedIfoodPrice
-                      : isExp
-                        ? summary.suggestedExpressPrice
-                        : summary.suggestedStorePrice;
-                    const appliedMarkup = isDel
-                      ? summary.appliedDeliveryMarkup
-                      : summary.appliedStoreMarkup;
-
-                    const canApplySug =
-                      canEdit &&
-                      chSuggested > 0 &&
-                      Math.abs(chSuggested - chPrice) >= 0.05;
                     const editKey = `ficha::${prod.id}`;
                     const isInlineEditing = inlineEditKey === editKey;
 
@@ -2739,7 +3457,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                           )}
                         </td>
                         <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
-                          {prod.classification || prod.category}
+                          {prod.category || prod.classification || 'Sem Categoria'}
                         </td>
                         <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
                           {formatBRL(chItemsCost)}
@@ -2749,56 +3467,6 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                         </td>
                         <td className="px-4 py-3 text-right font-mono font-bold tabular-nums">
                           {formatBRL(chTotalCost)}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-1.5">
-                            <p className="font-mono text-xs font-bold tabular-nums text-[#193920] dark:text-emerald-400">
-                              {formatMarkupX(appliedMarkup.divisor)}
-                            </p>
-                            {canEdit && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleToggleProductMarkupConfirm(
-                                    prod,
-                                    isDel ? 'delivery' : 'store',
-                                  )
-                                }
-                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap ${
-                                  (isDel
-                                    ? prod.deliveryMarkupConfirmed
-                                    : prod.storeMarkupConfirmed)
-                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
-                                }`}
-                              >
-                                {(isDel
-                                  ? prod.deliveryMarkupConfirmed
-                                  : prod.storeMarkupConfirmed)
-                                  ? 'Confirmado'
-                                  : 'Confirmar'}
-                              </button>
-                            )}
-                          </div>
-                          <p className="max-w-[160px] truncate text-[11px] text-slate-500">
-                            {appliedMarkup.label}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <p className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
-                            {formatBRL(chSuggested)}
-                          </p>
-                          {canApplySug && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleSaveChannelPrice(prod, fichaChannel, chSuggested)
-                              }
-                              className="text-[11px] font-semibold text-[#193920] hover:underline dark:text-emerald-400"
-                            >
-                              Aplicar
-                            </button>
-                          )}
                         </td>
                         <td className="px-4 py-3 text-right">
                           {isInlineEditing ? (
@@ -2867,9 +3535,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                           className={`px-4 py-3 text-right font-mono text-xs font-bold tabular-nums ${
                             chCmv > 32
                               ? 'text-red-600 dark:text-red-400'
-                              : chCmv > appliedMarkup.maxCmvPct
-                                ? 'text-amber-700 dark:text-amber-400'
-                                : 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
                           }`}
                         >
                           {formatPct(chCmv)}
@@ -2890,7 +3556,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   {filteredProducts.length === 0 && (
                     <tr>
                       <td
-                        colSpan={10}
+                        colSpan={8}
                         className="px-4 py-10 text-center text-sm text-slate-500"
                       >
                         Nenhum produto encontrado para o filtro atual.
@@ -2914,17 +3580,17 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 <input
                   type="text"
                   placeholder="Buscar insumo, categoria ou fornecedor..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  value={ingSearch}
+                  onChange={(e) => setIngSearch(e.target.value)}
                   className="w-full rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] py-2 pr-3 pl-9 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
                 />
               </div>
               <select
-                value={catFilter}
-                onChange={(e) => setCatFilter(e.target.value)}
+                value={ingCatFilter}
+                onChange={(e) => setIngCatFilter(e.target.value)}
                 className="rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
               >
-                <option value="all">Todas categorias</option>
+                <option value="all">Todas categorias ({ingredients.length})</option>
                 {ingredientCategories.map((c) => (
                   <option key={c} value={c}>
                     {c}
@@ -2937,7 +3603,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setReajusteCat(catFilter);
+                    setReajusteCat(ingCatFilter);
                     setReajusteExcludedIds(new Set());
                     setShowBatchReajuste(true);
                   }}
@@ -3064,6 +3730,58 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                       </tr>
                     );
                   })}
+                  {filteredIngredients.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={canEdit ? 8 : 7}
+                        className="px-4 py-10 text-center text-sm text-slate-500"
+                      >
+                        {ingredients.length === 0 ? (
+                          <div className="space-y-3">
+                            <p className="font-medium text-slate-700 dark:text-slate-300">
+                              Nenhum insumo cadastrado na Base de Custos ainda.
+                            </p>
+                            <div className="flex flex-wrap items-center justify-center gap-2">
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => openIngEditor()}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#122B18]"
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                  Cadastrar Primeiro Insumo
+                                </button>
+                              )}
+                              {onOpenMigrationTab && (
+                                <button
+                                  type="button"
+                                  onClick={onOpenMigrationTab}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E7E2] px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-[#F6F8F6] dark:border-[#223125] dark:text-slate-200"
+                                >
+                                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                                  Importar no Importador
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <p>Nenhum insumo encontrado para o filtro atual.</p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIngSearch('');
+                                setIngCatFilter('all');
+                              }}
+                              className="text-xs font-semibold text-[#193920] hover:underline dark:text-emerald-400"
+                            >
+                              Limpar filtros
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -3080,8 +3798,8 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
               <input
                 type="text"
                 placeholder="Buscar base, recheio ou molho..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                value={subSearch}
+                onChange={(e) => setSubSearch(e.target.value)}
                 className="w-full rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] py-2 pr-3 pl-9 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
               />
             </div>
@@ -3180,6 +3898,18 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                       </tr>
                     );
                   })}
+                  {filteredSubRecipes.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={canEdit ? 7 : 6}
+                        className="px-4 py-10 text-center text-sm text-slate-500"
+                      >
+                        {subRecipes.length === 0
+                          ? 'Nenhuma sub-receita cadastrada ainda.'
+                          : 'Nenhuma sub-receita encontrada para esta busca.'}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -3603,11 +4333,16 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                                 Renomear
                               </button>
                             )}
-                            {canAdmin && storedDoc && (
+                            {canAdmin && (storedDoc || catType === 'product') && (
                               <button
                                 type="button"
-                                onClick={() => deleteDocRecord('cmv_categories', storedDoc.id)}
-                                className="inline-flex items-center gap-1 text-red-600 hover:underline"
+                                disabled={catDeleteBusy}
+                                onClick={() =>
+                                  catType === 'product'
+                                    ? handleDeleteProductCategory(catName)
+                                    : storedDoc && deleteDocRecord('cmv_categories', storedDoc.id)
+                                }
+                                className="inline-flex items-center gap-1 text-red-600 hover:underline disabled:opacity-50"
                               >
                                 <Trash2 className="h-3 w-3" />
                                 Excluir
@@ -4177,9 +4912,16 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 />
                 <select
                   value={pCat}
-                  onChange={(e) => setPCat(e.target.value)}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    if (!pClass.trim() || pClass.trim() === pCat.trim()) {
+                      setPClass(nextCat);
+                    }
+                    setPCat(nextCat);
+                  }}
                   className="rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 text-sm dark:border-[#223125] dark:bg-[#0B120D]"
                 >
+                  <option value="Sem Categoria">Sem Categoria</option>
                   {productCategories.map((c) => (
                     <option key={c} value={c}>
                       {c}
@@ -4188,122 +4930,15 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 </select>
               </div>
 
-              {/* Markup rule selection */}
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div>
-                  <label className="text-xs text-slate-500">Regra Markup Loja / Express</label>
-                  <select
-                    value={pStoreMarkupKey}
-                    onChange={(e) =>
-                      setPStoreMarkupKey(e.target.value as MarkupCardKey | 'custom')
-                    }
-                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-2.5 py-2 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
-                  >
-                    <option value="store">
-                      {cmvSettings.cards.store.title} ({formatMarkupX(cmvSettings.cards.store.markupDivisor)})
-                    </option>
-                    <option value="promo2">
-                      {cmvSettings.cards.promo2.title} ({formatMarkupX(cmvSettings.cards.promo2.markupDivisor)})
-                    </option>
-                    <option value="custom">Personalizado (Manual)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs text-slate-500">Regra Markup Delivery</label>
-                  <select
-                    value={pDeliveryMarkupKey}
-                    onChange={(e) =>
-                      setPDeliveryMarkupKey(e.target.value as MarkupCardKey | 'custom')
-                    }
-                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-2.5 py-2 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
-                  >
-                    <option value="delivery">
-                      {cmvSettings.cards.delivery.title} ({formatMarkupX(cmvSettings.cards.delivery.markupDivisor)})
-                    </option>
-                    <option value="promo1">
-                      {cmvSettings.cards.promo1.title} ({formatMarkupX(cmvSettings.cards.promo1.markupDivisor)})
-                    </option>
-                    <option value="custom">Personalizado (Manual)</option>
-                  </select>
-                </div>
-                {(pStoreMarkupKey === 'custom' || pDeliveryMarkupKey === 'custom') && (
-                  <div>
-                    <label className="text-xs text-slate-500">Markup Personalizado (x)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={pTargetMarkup}
-                      onChange={(e) => setPTargetMarkup(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 font-mono text-xs dark:border-[#223125] dark:bg-[#0B120D]"
-                    />
-                  </div>
-                )}
-                <div className="flex items-end pb-1">
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={pSkipDefaultPkg}
-                      onChange={(e) => setPSkipDefaultPkg(e.target.checked)}
-                    />
-                    Dispensar embalagem padrão
-                  </label>
-                </div>
-              </div>
-
-              {/* Markup Confirmation & Promo / Combo Controls */}
-              <div className="grid gap-3 rounded-xl border border-[#E2E7E2] bg-[#F6F8F6]/70 p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-5 dark:border-[#223125] dark:bg-[#0B120D]/60">
-                <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+              <div className="flex items-center">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                   <input
                     type="checkbox"
-                    checked={pStoreMarkupConfirmed}
-                    onChange={(e) => setPStoreMarkupConfirmed(e.target.checked)}
+                    checked={pSkipDefaultPkg}
+                    onChange={(e) => setPSkipDefaultPkg(e.target.checked)}
                   />
-                  Confirmar Markup Loja
+                  Dispensar embalagem padrão
                 </label>
-                <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
-                  <input
-                    type="checkbox"
-                    checked={pDeliveryMarkupConfirmed}
-                    onChange={(e) => setPDeliveryMarkupConfirmed(e.target.checked)}
-                  />
-                  Confirmar Markup Deliv.
-                </label>
-                <div>
-                  <label className="text-[11px] text-slate-500">Promo Campanha (%)</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    max="90"
-                    value={pPromoDiscountPct}
-                    onChange={(e) => setPPromoDiscountPct(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-2.5 py-1.5 font-mono text-xs dark:border-[#223125] dark:bg-[#121C14]"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-slate-500">Tipo Desc. Combo</label>
-                  <select
-                    value={pComboDiscountType}
-                    onChange={(e) => setPComboDiscountType(e.target.value as 'pct' | 'brl')}
-                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-2 py-1.5 text-xs dark:border-[#223125] dark:bg-[#121C14]"
-                  >
-                    <option value="pct">% Percentual</option>
-                    <option value="brl">R$ Valor Fixo</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-[11px] text-slate-500">
-                    Desconto Combo ({pComboDiscountType === 'pct' ? '%' : 'R$'})
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    value={pComboDiscountValue}
-                    onChange={(e) => setPComboDiscountValue(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-2.5 py-1.5 font-mono text-xs dark:border-[#223125] dark:bg-[#121C14]"
-                  />
-                </div>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-3">
@@ -4341,7 +4976,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 </div>
               </div>
 
-              {/* Clean Cost x Markup & CMV Summary (NO Lucro Estimado, NO Markup Real) */}
+              {/* Clean Cost & CMV Summary (Markup & Preço Sugerido ficam somente em Precificação) */}
               <div className="grid gap-3 sm:grid-cols-3 text-xs">
                 {[
                   {
@@ -4349,30 +4984,21 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                     itemsC: draftProductSummary.storeItemsCost,
                     pkgC: draftProductSummary.storePkgCost,
                     totC: draftProductSummary.totalStoreCost,
-                    markup: draftProductSummary.appliedStoreMarkup,
                     cmv: draftProductSummary.storeCmvPct,
-                    sug: draftProductSummary.suggestedStorePrice,
-                    applyFn: () => setPStorePrice(String(draftProductSummary.suggestedStorePrice)),
                   },
                   {
                     title: 'Canal Delivery / iFood',
                     itemsC: draftProductSummary.deliveryItemsCost,
                     pkgC: draftProductSummary.deliveryPkgCost,
                     totC: draftProductSummary.totalIfoodCost,
-                    markup: draftProductSummary.appliedDeliveryMarkup,
                     cmv: draftProductSummary.ifoodCmvPct,
-                    sug: draftProductSummary.suggestedIfoodPrice,
-                    applyFn: () => setPIfoodPrice(String(draftProductSummary.suggestedIfoodPrice)),
                   },
                   {
                     title: 'Canal Express',
                     itemsC: draftProductSummary.expressItemsCost,
                     pkgC: draftProductSummary.expressPkgCost,
                     totC: draftProductSummary.totalExpressCost,
-                    markup: draftProductSummary.appliedStoreMarkup,
                     cmv: draftProductSummary.expressCmvPct,
-                    sug: draftProductSummary.suggestedExpressPrice,
-                    applyFn: () => setPExpressPrice(String(draftProductSummary.suggestedExpressPrice)),
                   },
                 ].map((ch) => (
                   <div
@@ -4392,23 +5018,10 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                         <span>{formatBRL(ch.totC)}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-slate-500">Markup Definido:</span>
-                        <span className="text-[#193920] dark:text-emerald-400">
-                          {formatMarkupX(ch.markup.divisor)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
                         <span className="text-slate-500">CMV (Custo ÷ Venda):</span>
                         <span className="font-bold">{formatPct(ch.cmv)}</span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={ch.applyFn}
-                      className="mt-2 text-[11px] font-semibold text-[#193920] hover:underline dark:text-emerald-400"
-                    >
-                      Usar sugerido ({formatBRL(ch.sug)})
-                    </button>
                   </div>
                 ))}
               </div>
@@ -4425,19 +5038,15 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="mt-3 flex flex-wrap gap-2">
+                <div className="mt-3 flex flex-wrap items-start gap-2">
                   <select
                     value={addItemSourceType}
                     onChange={(e) => {
                       const t = e.target.value as 'ingredient' | 'subrecipe' | 'product';
                       setAddItemSourceType(t);
-                      setAddItemSourceId(
-                        t === 'ingredient'
-                          ? ingredients[0]?.id || ''
-                          : t === 'subrecipe'
-                            ? subRecipes[0]?.id || ''
-                            : products.find((x) => x.id !== editingProd?.id)?.id || '',
-                      );
+                      setAddItemSourceId('');
+                      setAddItemSearch('');
+                      setAddItemDropdownOpen(false);
                     }}
                     className="rounded-lg border border-[#E2E7E2] bg-white px-2 py-1.5 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
                   >
@@ -4445,28 +5054,109 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                     <option value="subrecipe">Sub-Receita</option>
                     <option value="product">Outro Produto (Combo)</option>
                   </select>
-                  <select
-                    value={addItemSourceId}
-                    onChange={(e) => setAddItemSourceId(e.target.value)}
-                    className="min-w-[180px] flex-1 rounded-lg border border-[#E2E7E2] bg-white px-2.5 py-1.5 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
-                  >
-                    {(addItemSourceType === 'ingredient'
-                      ? ingredients
-                      : addItemSourceType === 'subrecipe'
-                        ? subRecipes
-                        : products.filter((p) => p.id !== editingProd?.id)
-                    ).map((x) => (
-                      <option key={x.id} value={x.id}>
-                        {x.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative min-w-[220px] flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={
+                        addItemDropdownOpen
+                          ? addItemSearch
+                          : selectedProdPickerOption
+                            ? `${selectedProdPickerOption.name} (${selectedProdPickerOption.meta})`
+                            : addItemSearch
+                      }
+                      onFocus={() => {
+                        setAddItemDropdownOpen(true);
+                      }}
+                      onBlur={() => {
+                        setAddItemDropdownOpen(false);
+                      }}
+                      onChange={(e) => {
+                        setAddItemSearch(e.target.value);
+                        if (addItemSourceId) setAddItemSourceId('');
+                        if (!addItemDropdownOpen) setAddItemDropdownOpen(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const first = filteredProdPickerOptions[0];
+                          if (first) {
+                            setAddItemSourceId(first.id);
+                            setAddItemSearch('');
+                            setAddItemDropdownOpen(false);
+                          }
+                        } else if (e.key === 'Escape') {
+                          setAddItemDropdownOpen(false);
+                        }
+                      }}
+                      placeholder={
+                        addItemSourceType === 'ingredient'
+                          ? 'Pesquisar insumo pelo nome ou categoria...'
+                          : addItemSourceType === 'subrecipe'
+                            ? 'Pesquisar sub-receita...'
+                            : 'Pesquisar produto para combo...'
+                      }
+                      className="w-full rounded-lg border border-[#E2E7E2] bg-white py-1.5 pl-8 pr-7 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
+                    />
+                    {(addItemSearch || addItemSourceId) && (
+                      <button
+                        type="button"
+                        title="Limpar seleção"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setAddItemSourceId('');
+                          setAddItemSearch('');
+                          setAddItemDropdownOpen(true);
+                        }}
+                        className="absolute right-2 top-1.5 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {addItemDropdownOpen && (
+                      <div className="absolute left-0 right-0 top-full z-40 mt-1 max-h-56 overflow-y-auto rounded-lg border border-[#E2E7E2] bg-white shadow-xl dark:border-[#223125] dark:bg-[#0B120D]">
+                        <div className="sticky top-0 border-b border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:border-[#223125] dark:bg-[#121C14]">
+                          {filteredProdPickerOptions.length === 0
+                            ? 'Nenhum item encontrado'
+                            : `${filteredProdPickerOptions.length} encontrado(s) — clique para selecionar`}
+                        </div>
+                        {filteredProdPickerOptions.slice(0, 80).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setAddItemSourceId(opt.id);
+                              setAddItemSearch('');
+                              setAddItemDropdownOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 border-b border-[#E2E7E2]/60 px-2.5 py-1.5 text-left text-xs last:border-b-0 hover:bg-[#193920]/5 dark:border-[#223125]/60 dark:hover:bg-emerald-950/30 ${
+                              opt.id === addItemSourceId
+                                ? 'bg-emerald-50/80 font-semibold text-[#193920] dark:bg-emerald-950/40 dark:text-emerald-300'
+                                : ''
+                            }`}
+                          >
+                            <span className="truncate font-medium">{opt.name}</span>
+                            <span className="shrink-0 font-mono text-[11px] text-slate-500">
+                              {opt.meta}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <input
                     type="number"
                     step="0.1"
                     placeholder="Qtd (g/ml/un)"
                     value={addItemWeight}
                     onChange={(e) => setAddItemWeight(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (addItemSourceId) handleAddRecipeItem();
+                      }
+                    }}
                     className="w-24 rounded-lg border border-[#E2E7E2] bg-white px-2 py-1.5 font-mono text-xs dark:border-[#223125] dark:bg-[#0B120D]"
                   />
                   <select
@@ -4483,8 +5173,9 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   </select>
                   <button
                     type="button"
+                    disabled={!addItemSourceId}
                     onClick={handleAddRecipeItem}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#193920] px-3 py-1.5 text-xs font-semibold text-white"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#193920] px-3 py-1.5 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Incluir
@@ -4513,37 +5204,62 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                             )}
                           </span>
                           {linkingIdx === idx && (
-                            <div className="mt-1.5 flex items-center gap-2">
-                              <select
-                                defaultValue=""
-                                onChange={(e) => {
-                                  if (e.target.value) handleRelinkRecipeItem(idx, e.target.value);
-                                }}
-                                className="rounded border border-[#193920] bg-white px-2 py-1 text-xs dark:bg-[#0B120D]"
-                              >
-                                <option value="">Selecionar insumo ou sub-receita...</option>
-                                <optgroup label="Sub-Receitas">
-                                  {subRecipes.map((s) => (
-                                    <option key={s.id} value={`sub::${s.id}`}>
-                                      {s.name} ({formatBRL(s.costPerUnit)}/{s.unit})
-                                    </option>
-                                  ))}
-                                </optgroup>
-                                <optgroup label="Insumos">
-                                  {ingredients.map((ing) => (
-                                    <option key={ing.id} value={`ing::${ing.id}`}>
-                                      {ing.name} ({formatBRL(ing.costPerKg)}/{ing.unit})
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              </select>
-                              <button
-                                type="button"
-                                onClick={() => setLinkingIdx(null)}
-                                className="text-[11px] text-slate-500 hover:underline"
-                              >
-                                Cancelar
-                              </button>
+                            <div className="mt-1.5 space-y-1.5 rounded-lg border border-[#193920]/40 bg-[#F6F8F6] p-2 dark:border-emerald-700/40 dark:bg-[#0B120D]">
+                              <div className="flex items-center gap-2">
+                                <div className="relative flex-1">
+                                  <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-slate-400" />
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={relinkSearch}
+                                    onChange={(e) => setRelinkSearch(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        if (filteredRelinkOptions[0]) {
+                                          handleRelinkRecipeItem(idx, filteredRelinkOptions[0].id);
+                                        }
+                                      } else if (e.key === 'Escape') {
+                                        setLinkingIdx(null);
+                                        setRelinkSearch('');
+                                      }
+                                    }}
+                                    placeholder="Pesquisar insumo ou sub-receita para vincular..."
+                                    className="w-full rounded border border-[#E2E7E2] bg-white py-1 pl-7 pr-2 text-xs dark:border-[#223125] dark:bg-[#121C14]"
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLinkingIdx(null);
+                                    setRelinkSearch('');
+                                  }}
+                                  className="text-[11px] text-slate-500 hover:underline"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                              <div className="max-h-36 overflow-y-auto divide-y divide-[#E2E7E2]/60 rounded border border-[#E2E7E2] bg-white dark:divide-[#223125]/60 dark:border-[#223125] dark:bg-[#121C14]">
+                                {filteredRelinkOptions.length === 0 ? (
+                                  <div className="px-2.5 py-1.5 text-[11px] text-slate-500">
+                                    Nenhum insumo ou sub-receita encontrado.
+                                  </div>
+                                ) : (
+                                  filteredRelinkOptions.map((opt) => (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => handleRelinkRecipeItem(idx, opt.id)}
+                                      className="flex w-full items-center justify-between gap-2 px-2.5 py-1 text-left text-xs hover:bg-[#193920]/5 dark:hover:bg-emerald-950/30"
+                                    >
+                                      <span className="truncate font-medium">{opt.name}</span>
+                                      <span className="shrink-0 font-mono text-[11px] text-slate-500">
+                                        {opt.meta}
+                                      </span>
+                                    </button>
+                                  ))
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -4551,7 +5267,10 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                           {resolved.matchedType === 'fallback' && linkingIdx !== idx && (
                             <button
                               type="button"
-                              onClick={() => setLinkingIdx(idx)}
+                              onClick={() => {
+                                setLinkingIdx(idx);
+                                setRelinkSearch(it.ingredientName || '');
+                              }}
                               className="font-sans text-[11px] font-semibold text-[#193920] hover:underline dark:text-emerald-400"
                             >
                               Vincular
@@ -4782,30 +5501,107 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 <h4 className="text-xs font-bold uppercase text-slate-600 dark:text-slate-300">
                   Ingredientes do Lote ({subItems.length} itens · Total {formatBRL(draftSubMetrics.totalCost)})
                 </h4>
-                <div className="mt-3 flex gap-2">
-                  <select
-                    value={subAddIngId}
-                    onChange={(e) => setSubAddIngId(e.target.value)}
-                    className="flex-1 rounded-lg border border-[#E2E7E2] bg-white px-2.5 py-1.5 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
-                  >
-                    {ingredients.map((i) => (
-                      <option key={i.id} value={i.id}>
-                        {i.name} ({formatBRL(i.costPerKg)}/{i.unit})
-                      </option>
-                    ))}
-                  </select>
+                <div className="mt-3 flex flex-wrap items-start gap-2">
+                  <div className="relative min-w-[220px] flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={
+                        subAddDropdownOpen
+                          ? subAddIngSearch
+                          : selectedSubIngOption
+                            ? `${selectedSubIngOption.name} (${selectedSubIngOption.meta})`
+                            : subAddIngSearch
+                      }
+                      onFocus={() => setSubAddDropdownOpen(true)}
+                      onBlur={() => setSubAddDropdownOpen(false)}
+                      onChange={(e) => {
+                        setSubAddIngSearch(e.target.value);
+                        if (subAddIngId) setSubAddIngId('');
+                        if (!subAddDropdownOpen) setSubAddDropdownOpen(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const first = filteredSubIngOptions[0];
+                          if (first) {
+                            setSubAddIngId(first.id);
+                            setSubAddIngSearch('');
+                            setSubAddDropdownOpen(false);
+                          }
+                        } else if (e.key === 'Escape') {
+                          setSubAddDropdownOpen(false);
+                        }
+                      }}
+                      placeholder="Pesquisar insumo pelo nome ou categoria..."
+                      className="w-full rounded-lg border border-[#E2E7E2] bg-white py-1.5 pl-8 pr-7 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
+                    />
+                    {(subAddIngSearch || subAddIngId) && (
+                      <button
+                        type="button"
+                        title="Limpar seleção"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setSubAddIngId('');
+                          setSubAddIngSearch('');
+                          setSubAddDropdownOpen(true);
+                        }}
+                        className="absolute right-2 top-1.5 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {subAddDropdownOpen && (
+                      <div className="absolute left-0 right-0 top-full z-40 mt-1 max-h-56 overflow-y-auto rounded-lg border border-[#E2E7E2] bg-white shadow-xl dark:border-[#223125] dark:bg-[#0B120D]">
+                        <div className="sticky top-0 border-b border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:border-[#223125] dark:bg-[#121C14]">
+                          {filteredSubIngOptions.length === 0
+                            ? 'Nenhum insumo encontrado'
+                            : `${filteredSubIngOptions.length} encontrado(s) — clique para selecionar`}
+                        </div>
+                        {filteredSubIngOptions.slice(0, 80).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setSubAddIngId(opt.id);
+                              setSubAddIngSearch('');
+                              setSubAddDropdownOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 border-b border-[#E2E7E2]/60 px-2.5 py-1.5 text-left text-xs last:border-b-0 hover:bg-[#193920]/5 dark:border-[#223125]/60 dark:hover:bg-emerald-950/30 ${
+                              opt.id === subAddIngId
+                                ? 'bg-emerald-50/80 font-semibold text-[#193920] dark:bg-emerald-950/40 dark:text-emerald-300'
+                                : ''
+                            }`}
+                          >
+                            <span className="truncate font-medium">{opt.name}</span>
+                            <span className="shrink-0 font-mono text-[11px] text-slate-500">
+                              {opt.meta}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <input
                     type="number"
                     step="0.1"
                     placeholder="Qtd"
                     value={subAddQty}
                     onChange={(e) => setSubAddQty(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (subAddIngId) handleAddSubItem();
+                      }
+                    }}
                     className="w-24 rounded-lg border border-[#E2E7E2] bg-white px-2.5 py-1.5 font-mono text-xs dark:border-[#223125] dark:bg-[#0B120D]"
                   />
                   <button
                     type="button"
+                    disabled={!subAddIngId}
                     onClick={handleAddSubItem}
-                    className="rounded-lg bg-[#193920] px-3 py-1.5 text-xs font-semibold text-white"
+                    className="rounded-lg bg-[#193920] px-3 py-1.5 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     + Incluir
                   </button>
@@ -5248,14 +6044,20 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
             <div className="mt-4 max-h-60 space-y-1 overflow-y-auto divide-y divide-[#E2E7E2] dark:divide-[#223125]">
               {cmvCategories
                 .filter((c) => c.type === catType)
+                .sort((a, b) => (a.sortOrder ?? 99999) - (b.sortOrder ?? 99999))
                 .map((c) => (
                   <div key={c.id} className="flex items-center justify-between py-2 text-xs">
                     <span>{c.name}</span>
                     {canAdmin && (
                       <button
                         type="button"
-                        onClick={() => deleteDocRecord('cmv_categories', c.id)}
-                        className="text-red-600 hover:underline"
+                        disabled={catDeleteBusy}
+                        onClick={() =>
+                          catType === 'product'
+                            ? handleDeleteProductCategory(c.name)
+                            : deleteDocRecord('cmv_categories', c.id)
+                        }
+                        className="text-red-600 hover:underline disabled:opacity-50"
                       >
                         Remover
                       </button>
@@ -5347,6 +6149,145 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* ===================== MODAL: BULK PRODUCT IMPORTER ===================== */}
+      {showBulkProdModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={handleConfirmBulkImportProducts}
+            className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#E2E7E2] bg-white dark:border-[#223125] dark:bg-[#121C14]"
+          >
+            <div className="flex items-center justify-between border-b border-[#E2E7E2] px-6 py-4 dark:border-[#223125]">
+              <div>
+                <h3 className="font-display text-base font-bold">
+                  Inserir Produtos em Lote (Lista / Planilha / Google Sheets)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Importe apenas os nomes dos produtos agora e organize as categorias manualmente depois
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowBulkProdModal(false)}>
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-200">
+                    Enviar Arquivo (.xlsx, .xls, .csv)
+                  </label>
+                  <label className="mt-1.5 flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[#193920]/40 bg-[#F6F8F6] px-3 py-2.5 font-medium text-[#193920] hover:bg-[#EBF3EC] dark:border-emerald-700 dark:bg-[#0B120D] dark:text-emerald-300">
+                    <Upload className="h-4 w-4" />
+                    Selecionar planilha do computador
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) handleBulkFileUpload(file);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-200">
+                    Categoria Inicial dos Itens
+                  </label>
+                  <select
+                    value={bulkDefaultCat}
+                    onChange={(e) => setBulkDefaultCat(e.target.value)}
+                    className="mt-1.5 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2.5 dark:border-[#223125] dark:bg-[#0B120D]"
+                  >
+                    <option value="Sem Categoria">Sem Categoria (organizar depois)</option>
+                    {productCategories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700 dark:text-slate-200">
+                  Ou puxar direto pelo link do Google Sheets (compartilhado como Leitor)
+                </label>
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    type="url"
+                    placeholder="https://docs.google.com/spreadsheets/d/..."
+                    value={bulkSheetUrl}
+                    onChange={(e) => setBulkSheetUrl(e.target.value)}
+                    className="flex-1 rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 dark:border-[#223125] dark:bg-[#0B120D]"
+                  />
+                  <button
+                    type="button"
+                    disabled={bulkSheetLoading || !bulkSheetUrl.trim()}
+                    onClick={handleFetchGoogleSheetUrl}
+                    className="rounded-lg border border-[#193920]/30 bg-[#EBF3EC] px-3 py-2 font-semibold text-[#193920] hover:bg-[#DCEBDD] disabled:opacity-50 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  >
+                    {bulkSheetLoading ? 'Lendo...' : 'Ler Planilha'}
+                  </button>
+                </div>
+              </div>
+
+              {bulkSheetError && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                  {bulkSheetError}
+                </div>
+              )}
+
+              <div>
+                <label className="font-semibold text-slate-700 dark:text-slate-200">
+                  Ou cole os nomes direto aqui (Ctrl+C da coluna no Google Sheets → Ctrl+V)
+                </label>
+                <textarea
+                  rows={8}
+                  placeholder={'Crepe Mega Frango com Catupiry\nCrepe Mega Filé Mignon\nCrepe Midi Nutella com Morango\n...'}
+                  value={bulkProdText}
+                  onChange={(e) => setBulkProdText(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-3 py-2 font-mono text-xs dark:border-[#223125] dark:bg-[#0B120D]"
+                />
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span>
+                    Novos produtos detectados:{' '}
+                    <strong className="text-[#193920] dark:text-emerald-400">
+                      {parsedBulkProductNames.newNames.length}
+                    </strong>
+                  </span>
+                  {parsedBulkProductNames.skippedExisting.length > 0 && (
+                    <span>
+                      {parsedBulkProductNames.skippedExisting.length} já cadastrado(s) (ignorados para não duplicar)
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[#E2E7E2] px-6 py-4 dark:border-[#223125]">
+              <button
+                type="button"
+                onClick={() => setShowBulkProdModal(false)}
+                className="rounded-lg border border-[#E2E7E2] px-4 py-2 text-xs font-medium"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={bulkBusy || parsedBulkProductNames.newNames.length === 0}
+                className="rounded-lg bg-[#193920] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {bulkBusy
+                  ? 'Inserindo...'
+                  : `Inserir ${parsedBulkProductNames.newNames.length} Produto(s)`}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

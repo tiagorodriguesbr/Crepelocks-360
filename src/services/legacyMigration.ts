@@ -4,6 +4,7 @@ import { collection, getDocs, getFirestore } from 'firebase/firestore';
 import * as XLSX from 'xlsx';
 import {
   commitBatchDocs,
+  deleteDocRecord,
   writeAuditLog,
   type UnifiedCollectionsSnapshot,
 } from '../lib/unifiedStore';
@@ -1188,8 +1189,25 @@ function detectSheetCollection(
   return null;
 }
 
+function normalizeStoreNameKey(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/^(loja|unidade|filial|franquia|crepelocks)\s+/i, '')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
 export async function inspectBackupFile(
   file: File,
+  existingSnapshot: UnifiedCollectionsSnapshot,
+  actorEmail = 'admin@crepelocks.com.br',
+): Promise<BackupInspectionPreview> {
+  return inspectBackupFiles([file], existingSnapshot, actorEmail);
+}
+
+export async function inspectBackupFiles(
+  files: File[],
   existingSnapshot: UnifiedCollectionsSnapshot,
   actorEmail = 'admin@crepelocks.com.br',
 ): Promise<BackupInspectionPreview> {
@@ -1204,180 +1222,226 @@ export async function inspectBackupFile(
     rawBuckets.set(col, [...prev, ...cleaned]);
   };
 
-  const lowerName = file.name.toLowerCase();
-  const isExcel =
-    lowerName.endsWith('.xlsx') ||
-    lowerName.endsWith('.xls') ||
-    lowerName.endsWith('.csv');
+  const detectedFormats = new Set<string>();
+  let anyExcel = false;
+  let anyJson = false;
 
-  let detectedLegacyFormat = isExcel
-    ? 'Planilha Excel / CSV Multi-Abas'
-    : 'Backup JSON Unificado Crepelocks 360';
+  for (const file of files) {
+    const lowerName = file.name.toLowerCase();
+    const isExcel =
+      lowerName.endsWith('.xlsx') ||
+      lowerName.endsWith('.xls') ||
+      lowerName.endsWith('.csv');
 
-  if (isExcel) {
-    const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf);
-    for (const sheetName of wb.SheetNames) {
-      const sheet = wb.Sheets[sheetName];
-      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
-      if (rows.length === 0) continue;
-      const targetCol = detectSheetCollection(sheetName, rows);
-      if (!targetCol) {
-        warnings.push(`Aba "${sheetName}" ignorada (colunas não reconhecidas).`);
-        continue;
+    if (isExcel) anyExcel = true;
+    else anyJson = true;
+
+    let fileFormat = isExcel
+      ? 'Planilha Excel / CSV Multi-Abas'
+      : 'Backup JSON Unificado Crepelocks 360';
+
+    if (isExcel) {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf);
+      for (const sheetName of wb.SheetNames) {
+        const sheet = wb.Sheets[sheetName];
+        const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
+        if (rows.length === 0) continue;
+        const targetCol = detectSheetCollection(sheetName, rows);
+        if (!targetCol) {
+          warnings.push(`[${file.name}] Aba "${sheetName}" ignorada (colunas não reconhecidas).`);
+          continue;
+        }
+        pushRaw(targetCol, rows);
       }
-      pushRaw(targetCol, rows);
-    }
-  } else {
-    const text = await file.text();
-    const parsedUnknown = JSON.parse(text) as unknown;
+    } else {
+      const text = await file.text();
+      const parsedUnknown = JSON.parse(text) as unknown;
 
-    if (Array.isArray(parsedUnknown)) {
-      const rows = parsedUnknown.filter(
-        (x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'),
-      );
-      const inferred = detectSheetCollection(file.name, rows);
-      if (inferred) {
-        pushRaw(inferred, rows);
-        detectedLegacyFormat = `JSON Lista Simples (${COLLECTION_META[inferred].label})`;
-      } else {
-        warnings.push('Array JSON raiz não possui campos reconhecidos.');
-      }
-    } else if (parsedUnknown && typeof parsedUnknown === 'object') {
-      const detectLabelFromKeys = (obj: Record<string, unknown>) => {
-        const keys = Object.keys(obj);
-        if (keys.some((k) => k === 'revenueStores' || k === 'revenueEntries')) {
-          detectedLegacyFormat = 'Exportação Legada Gestão Crepelocks (Rede Executiva)';
-        } else if (
-          keys.includes('system_state') ||
-          (keys.includes('subRecipes') && (keys.includes('settings') || keys.includes('products')))
-        ) {
-          detectedLegacyFormat = 'Exportação Legada Crepelocks-CMV';
-        } else if (keys.includes('invoices') && !keys.includes('tasks') && !keys.includes('products')) {
-          detectedLegacyFormat = 'Exportação Legada NOTAS-WEB / Crepelocks Boletos';
-        } else if (keys.includes('tasks') || keys.includes('stock_valuation_items') || keys.includes('stockValuation')) {
-          detectedLegacyFormat = 'Exportação Legada Gestão Urca';
-        } else if (keys.includes('databases') || (keys.includes('collections') && keys.includes('projectId'))) {
-          detectedLegacyFormat = 'Exportação Direta Firebase (Admin SDK)';
+      if (Array.isArray(parsedUnknown)) {
+        const rows = parsedUnknown.filter(
+          (x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'),
+        );
+        const inferred = detectSheetCollection(file.name, rows);
+        if (inferred) {
+          pushRaw(inferred, rows);
+          fileFormat = `JSON Lista Simples (${COLLECTION_META[inferred].label})`;
+        } else {
+          warnings.push(`[${file.name}] Array JSON raiz não possui campos reconhecidos.`);
         }
-      };
-
-      const ingestObjectRecord = (obj: Record<string, unknown>, depth = 0) => {
-        if (depth > 5) return;
-        detectLabelFromKeys(obj);
-
-        if (Array.isArray(obj.databases)) {
-          for (const entry of obj.databases) {
-            if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-              ingestObjectRecord(entry as Record<string, unknown>, depth + 1);
-            }
-          }
-        }
-
-        if (obj.collections && typeof obj.collections === 'object' && !Array.isArray(obj.collections)) {
-          ingestObjectRecord(obj.collections as Record<string, unknown>, depth + 1);
-        }
-
-        if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) {
-          ingestObjectRecord(obj.data as Record<string, unknown>, depth + 1);
-        }
-
-        if (obj.system_state) {
-          if (Array.isArray(obj.system_state)) {
-            for (const stateDoc of obj.system_state) {
-              if (stateDoc && typeof stateDoc === 'object' && !Array.isArray(stateDoc)) {
-                ingestObjectRecord(stateDoc as Record<string, unknown>, depth + 1);
-              }
-            }
-          } else if (typeof obj.system_state === 'object') {
-            for (const stateDoc of Object.values(obj.system_state as Record<string, unknown>)) {
-              if (stateDoc && typeof stateDoc === 'object' && !Array.isArray(stateDoc)) {
-                ingestObjectRecord(stateDoc as Record<string, unknown>, depth + 1);
-              }
-            }
-          }
-        }
-
-        const mapKey = (key: string, targetCol: BackupCollectionName) => {
-          const val = obj[key];
-          if (val === undefined || val === null) return;
-          if (Array.isArray(val)) {
-            if (targetCol === 'cmv_categories') {
-              const normalizedCatRows = val.map((entry) =>
-                typeof entry === 'string' ? { name: entry, type: 'product' } : entry,
-              );
-              pushRaw(targetCol, normalizedCatRows);
-            } else {
-              pushRaw(targetCol, val);
-            }
-          } else if (typeof val === 'object') {
-            const valObj = val as Record<string, unknown>;
-            if (targetCol === 'cmv_settings') {
-              const looksLikeSettingsDoc =
-                'cards' in valObj ||
-                'roundingRule' in valObj ||
-                'kitViagemCost' in valObj ||
-                'embalagemLojaCost' in valObj;
-              if (looksLikeSettingsDoc) {
-                pushRaw(targetCol, [valObj]);
-              } else {
-                const nested = Object.entries(valObj)
-                  .filter(([, child]) => child && typeof child === 'object' && !Array.isArray(child))
-                  .map(([docId, child]) => ({ id: docId, ...(child as Record<string, unknown>) }));
-                if (nested.length > 0) pushRaw(targetCol, nested);
-              }
-            } else {
-              const docRows = Object.entries(valObj)
-                .filter(([, child]) => child && typeof child === 'object' && !Array.isArray(child))
-                .map(([docId, child]) => ({ id: docId, ...(child as Record<string, unknown>) }));
-              if (docRows.length > 0) pushRaw(targetCol, docRows);
-            }
+      } else if (parsedUnknown && typeof parsedUnknown === 'object') {
+        const detectLabelFromKeys = (obj: Record<string, unknown>) => {
+          const keys = Object.keys(obj);
+          if (keys.some((k) => k === 'revenueStores' || k === 'revenueEntries')) {
+            fileFormat = 'Exportação Legada Gestão Crepelocks (Rede Executiva)';
+          } else if (
+            keys.includes('system_state') ||
+            (keys.includes('subRecipes') && (keys.includes('settings') || keys.includes('products')))
+          ) {
+            fileFormat = 'Exportação Legada Crepelocks-CMV';
+          } else if (keys.includes('invoices') && !keys.includes('tasks') && !keys.includes('products')) {
+            fileFormat = 'Exportação Legada NOTAS-WEB / Crepelocks Boletos';
+          } else if (keys.includes('tasks') || keys.includes('stock_valuation_items') || keys.includes('stockValuation')) {
+            fileFormat = 'Exportação Legada Gestão Urca';
+          } else if (keys.includes('databases') || (keys.includes('collections') && keys.includes('projectId'))) {
+            fileFormat = 'Exportação Direta Firebase (Admin SDK)';
           }
         };
 
-        mapKey('stores', 'stores');
-        mapKey('revenueStores', 'stores');
-        mapKey('invoices', 'invoices');
-        mapKey('monthlySales', 'monthly_sales');
-        mapKey('monthly_sales', 'monthly_sales');
-        mapKey('revenueEntries', 'monthly_sales');
-        mapKey('ingredients', 'ingredients');
-        mapKey('subRecipes', 'subrecipes');
-        mapKey('subrecipes', 'subrecipes');
-        mapKey('products', 'products');
-        mapKey('cmvSettings', 'cmv_settings');
-        mapKey('cmv_settings', 'cmv_settings');
-        mapKey('settings', 'cmv_settings');
-        mapKey('cmvCategories', 'cmv_categories');
-        mapKey('cmv_categories', 'cmv_categories');
-        mapKey('categories', 'cmv_categories');
-        mapKey('tasks', 'tasks');
-        mapKey('payments', 'payments');
-        mapKey('inventoryPeriods', 'inventory_periods');
-        mapKey('inventory_periods', 'inventory_periods');
-        mapKey('inventoryItems', 'inventory_items');
-        mapKey('inventory_items', 'inventory_items');
-        mapKey('stockValuations', 'stock_valuations');
-        mapKey('stock_valuations', 'stock_valuations');
-        mapKey('stock_valuation_items', 'stock_valuations');
-        mapKey('stockValuation', 'stock_valuations');
-        mapKey('invites', 'user_invites');
-        mapKey('user_invites', 'user_invites');
-        mapKey('userInvites', 'user_invites');
-        mapKey('users', 'user_invites');
-      };
+        const ingestObjectRecord = (obj: Record<string, unknown>, depth = 0) => {
+          if (depth > 5) return;
+          detectLabelFromKeys(obj);
 
-      ingestObjectRecord(parsedUnknown as Record<string, unknown>);
+          if (Array.isArray(obj.databases)) {
+            for (const entry of obj.databases) {
+              if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+                ingestObjectRecord(entry as Record<string, unknown>, depth + 1);
+              }
+            }
+          }
+
+          if (obj.collections && typeof obj.collections === 'object' && !Array.isArray(obj.collections)) {
+            ingestObjectRecord(obj.collections as Record<string, unknown>, depth + 1);
+          }
+
+          if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) {
+            ingestObjectRecord(obj.data as Record<string, unknown>, depth + 1);
+          }
+
+          if (obj.system_state) {
+            if (Array.isArray(obj.system_state)) {
+              for (const stateDoc of obj.system_state) {
+                if (stateDoc && typeof stateDoc === 'object' && !Array.isArray(stateDoc)) {
+                  ingestObjectRecord(stateDoc as Record<string, unknown>, depth + 1);
+                }
+              }
+            } else if (typeof obj.system_state === 'object') {
+              for (const stateDoc of Object.values(obj.system_state as Record<string, unknown>)) {
+                if (stateDoc && typeof stateDoc === 'object' && !Array.isArray(stateDoc)) {
+                  ingestObjectRecord(stateDoc as Record<string, unknown>, depth + 1);
+                }
+              }
+            }
+          }
+
+          const mapKey = (key: string, targetCol: BackupCollectionName) => {
+            const val = obj[key];
+            if (val === undefined || val === null) return;
+            if (Array.isArray(val)) {
+              if (targetCol === 'cmv_categories') {
+                const normalizedCatRows = val.map((entry) =>
+                  typeof entry === 'string' ? { name: entry, type: 'product' } : entry,
+                );
+                pushRaw(targetCol, normalizedCatRows);
+              } else {
+                pushRaw(targetCol, val);
+              }
+            } else if (typeof val === 'object') {
+              const valObj = val as Record<string, unknown>;
+              if (targetCol === 'cmv_settings') {
+                const looksLikeSettingsDoc =
+                  'cards' in valObj ||
+                  'roundingRule' in valObj ||
+                  'kitViagemCost' in valObj ||
+                  'embalagemLojaCost' in valObj;
+                if (looksLikeSettingsDoc) {
+                  pushRaw(targetCol, [valObj]);
+                } else {
+                  const nested = Object.entries(valObj)
+                    .filter(([, child]) => child && typeof child === 'object' && !Array.isArray(child))
+                    .map(([docId, child]) => ({ id: docId, ...(child as Record<string, unknown>) }));
+                  if (nested.length > 0) pushRaw(targetCol, nested);
+                }
+              } else {
+                const docRows = Object.entries(valObj)
+                  .filter(([, child]) => child && typeof child === 'object' && !Array.isArray(child))
+                  .map(([docId, child]) => ({ id: docId, ...(child as Record<string, unknown>) }));
+                if (docRows.length > 0) pushRaw(targetCol, docRows);
+              }
+            }
+          };
+
+          mapKey('stores', 'stores');
+          mapKey('revenueStores', 'stores');
+          mapKey('invoices', 'invoices');
+          mapKey('monthlySales', 'monthly_sales');
+          mapKey('monthly_sales', 'monthly_sales');
+          mapKey('revenueEntries', 'monthly_sales');
+          mapKey('ingredients', 'ingredients');
+          mapKey('subRecipes', 'subrecipes');
+          mapKey('subrecipes', 'subrecipes');
+          mapKey('products', 'products');
+          mapKey('cmvSettings', 'cmv_settings');
+          mapKey('cmv_settings', 'cmv_settings');
+          mapKey('settings', 'cmv_settings');
+          mapKey('cmvCategories', 'cmv_categories');
+          mapKey('cmv_categories', 'cmv_categories');
+          mapKey('categories', 'cmv_categories');
+          mapKey('tasks', 'tasks');
+          mapKey('payments', 'payments');
+          mapKey('inventoryPeriods', 'inventory_periods');
+          mapKey('inventory_periods', 'inventory_periods');
+          mapKey('inventoryItems', 'inventory_items');
+          mapKey('inventory_items', 'inventory_items');
+          mapKey('stockValuations', 'stock_valuations');
+          mapKey('stock_valuations', 'stock_valuations');
+          mapKey('stock_valuation_items', 'stock_valuations');
+          mapKey('stockValuation', 'stock_valuations');
+          mapKey('invites', 'user_invites');
+          mapKey('user_invites', 'user_invites');
+          mapKey('userInvites', 'user_invites');
+          mapKey('users', 'user_invites');
+        };
+
+        ingestObjectRecord(parsedUnknown as Record<string, unknown>);
+      }
     }
+    detectedFormats.add(fileFormat);
   }
 
-  // First resolve stores so downstream store-scoped collections can resolve store names cleanly
+  const detectedLegacyFormat =
+    files.length > 1
+      ? `Importação Consolidada (${files.length} arquivos)`
+      : Array.from(detectedFormats)[0] || 'Backup JSON Unificado Crepelocks 360';
+
+  // First resolve stores and canonicalize by existing store ID or normalized store name
+  // so re-importing from multiple Firebase projects never duplicates stores.
+  const canonicalByNameKey = new Map<string, string>();
+  for (const st of existingSnapshot.stores) {
+    const key = normalizeStoreNameKey(st.name);
+    if (key && !canonicalByNameKey.has(key)) canonicalByNameKey.set(key, st.id);
+  }
+
+  const rawIdToCanonicalStoreId = new Map<string, string>();
   const normalizedStores: Array<{ id: string } & Record<string, unknown>> = [];
   const rawStores = rawBuckets.get('stores') || [];
   rawStores.forEach((r, idx) => {
     const docItem = normalizeStoreDoc(r, idx, now);
-    if (docItem) normalizedStores.push(docItem);
-    else warnings.push(`Loja linha ${idx + 1} ignorada (nome ausente).`);
+    if (!docItem) {
+      warnings.push(`Loja linha ${idx + 1} ignorada (nome ausente).`);
+      return;
+    }
+    const rawId = String(r.id || r.storeId || r.ID || '').trim();
+    const nameKey = normalizeStoreNameKey(String(docItem.name || ''));
+    const existingById = existingSnapshot.stores.find(
+      (s) => s.id.toLowerCase() === docItem.id.toLowerCase(),
+    );
+    const canonicalId =
+      existingById?.id ||
+      (nameKey ? canonicalByNameKey.get(nameKey) : undefined) ||
+      docItem.id;
+
+    if (nameKey && !canonicalByNameKey.has(nameKey)) {
+      canonicalByNameKey.set(nameKey, canonicalId);
+    }
+    if (rawId) {
+      rawIdToCanonicalStoreId.set(rawId, canonicalId);
+      rawIdToCanonicalStoreId.set(rawId.replace(/^rev_/i, ''), canonicalId);
+    }
+    rawIdToCanonicalStoreId.set(docItem.id, canonicalId);
+
+    docItem.id = canonicalId;
+    normalizedStores.push(docItem);
   });
 
   const combinedStoresForLookup: StoreUnit[] = [
@@ -1413,7 +1477,15 @@ export async function inspectBackupFile(
     if (colName === 'stores') {
       normalized = normalizedStores;
     } else {
-      rawArr.forEach((row, idx) => {
+      rawArr.forEach((origRow, idx) => {
+        const rawSid = String(origRow.storeId ?? origRow.Loja ?? origRow.loja ?? '').trim();
+        const canonicalMapped =
+          rawIdToCanonicalStoreId.get(rawSid) ||
+          rawIdToCanonicalStoreId.get(rawSid.replace(/^rev_/i, ''));
+        const row = canonicalMapped
+          ? { ...origRow, storeId: canonicalMapped }
+          : origRow;
+
         let item: ({ id: string } & Record<string, unknown>) | null = null;
         switch (colName) {
           case 'user_invites':
@@ -1495,8 +1567,11 @@ export async function inspectBackupFile(
   }
 
   return {
-    fileName: file.name,
-    format: isExcel ? 'excel' : 'json',
+    fileName:
+      files.length > 1
+        ? files.map((f) => f.name).join(' + ')
+        : files[0]?.name || 'backup.json',
+    format: anyExcel && !anyJson ? 'excel' : 'json',
     detectedLegacyFormat,
     collections: previews,
     detectedStoreIds: Array.from(detectedStoreIdSet).sort(),
@@ -2288,3 +2363,152 @@ export async function importRevenueSpreadsheet(
   });
   return count;
 }
+
+export async function mergeDuplicateStore(
+  sourceStoreId: string,
+  targetStoreId: string,
+  snapshot: UnifiedCollectionsSnapshot,
+  actorEmail: string,
+  actorName: string,
+): Promise<{ movedRecords: number }> {
+  if (!sourceStoreId || !targetStoreId || sourceStoreId === targetStoreId) {
+    throw new Error('Selecione uma loja de destino diferente da loja de origem.');
+  }
+
+  const now = new Date().toISOString();
+  let movedRecords = 0;
+
+  const invoicesToMove = snapshot.invoices
+    .filter((i) => i.storeId === sourceStoreId)
+    .map((i) => ({ ...i, storeId: targetStoreId, updatedAt: now }));
+  if (invoicesToMove.length > 0) {
+    await commitBatchDocs(
+      'invoices',
+      invoicesToMove as unknown as Array<{ id: string } & Record<string, unknown>>,
+    );
+    movedRecords += invoicesToMove.length;
+  }
+
+  const targetSalesByMonth = new Map(
+    snapshot.monthlySales
+      .filter((m) => m.storeId === targetStoreId)
+      .map((m) => [m.month, m]),
+  );
+  const sourceSales = snapshot.monthlySales.filter((m) => m.storeId === sourceStoreId);
+  if (sourceSales.length > 0) {
+    const salesToUpsert = sourceSales.map((m) => {
+      const existingTarget = targetSalesByMonth.get(m.month);
+      return {
+        id: `${targetStoreId}_${m.month}`,
+        storeId: targetStoreId,
+        month: m.month,
+        storeSales: existingTarget && existingTarget.storeSales > 0 ? existingTarget.storeSales : m.storeSales,
+        ifoodSales: existingTarget && existingTarget.ifoodSales > 0 ? existingTarget.ifoodSales : m.ifoodSales,
+        storeOrders: existingTarget?.storeOrders ?? m.storeOrders ?? 0,
+        ifoodOrders: existingTarget?.ifoodOrders ?? m.ifoodOrders ?? 0,
+        updatedAt: now,
+      };
+    });
+    await commitBatchDocs(
+      'monthly_sales',
+      salesToUpsert as unknown as Array<{ id: string } & Record<string, unknown>>,
+    );
+    for (const s of sourceSales) {
+      await deleteDocRecord('monthly_sales', s.id);
+    }
+    movedRecords += sourceSales.length;
+  }
+
+  const tasksToMove = snapshot.tasks
+    .filter((t) => t.storeId === sourceStoreId)
+    .map((t) => ({ ...t, storeId: targetStoreId, updatedAt: now }));
+  if (tasksToMove.length > 0) {
+    await commitBatchDocs(
+      'tasks',
+      tasksToMove as unknown as Array<{ id: string } & Record<string, unknown>>,
+    );
+    movedRecords += tasksToMove.length;
+  }
+
+  const paymentsToMove = snapshot.payments
+    .filter((p) => p.storeId === sourceStoreId)
+    .map((p) => ({ ...p, storeId: targetStoreId, updatedAt: now }));
+  if (paymentsToMove.length > 0) {
+    await commitBatchDocs(
+      'payments',
+      paymentsToMove as unknown as Array<{ id: string } & Record<string, unknown>>,
+    );
+    movedRecords += paymentsToMove.length;
+  }
+
+  const targetPeriodsByMonth = new Set(
+    snapshot.inventoryPeriods
+      .filter((p) => p.storeId === targetStoreId)
+      .map((p) => p.month),
+  );
+  const sourcePeriods = snapshot.inventoryPeriods.filter((p) => p.storeId === sourceStoreId);
+  if (sourcePeriods.length > 0) {
+    const periodsToUpsert = sourcePeriods
+      .filter((p) => !targetPeriodsByMonth.has(p.month))
+      .map((p) => ({
+        ...p,
+        id: `${targetStoreId}_${p.month}`,
+        storeId: targetStoreId,
+        updatedAt: now,
+      }));
+    if (periodsToUpsert.length > 0) {
+      await commitBatchDocs(
+        'inventory_periods',
+        periodsToUpsert as unknown as Array<{ id: string } & Record<string, unknown>>,
+      );
+    }
+    for (const p of sourcePeriods) {
+      await deleteDocRecord('inventory_periods', p.id);
+    }
+    movedRecords += sourcePeriods.length;
+  }
+
+  const invItemsToMove = snapshot.inventoryItems
+    .filter((it) => it.storeId === sourceStoreId)
+    .map((it) => ({
+      ...it,
+      storeId: targetStoreId,
+      periodId: `${targetStoreId}_${it.month}`,
+      updatedAt: now,
+    }));
+  if (invItemsToMove.length > 0) {
+    await commitBatchDocs(
+      'inventory_items',
+      invItemsToMove as unknown as Array<{ id: string } & Record<string, unknown>>,
+    );
+    movedRecords += invItemsToMove.length;
+  }
+
+  const valsToMove = snapshot.stockValuations
+    .filter((v) => v.storeId === sourceStoreId)
+    .map((v) => ({ ...v, storeId: targetStoreId, updatedAt: now }));
+  if (valsToMove.length > 0) {
+    await commitBatchDocs(
+      'stock_valuations',
+      valsToMove as unknown as Array<{ id: string } & Record<string, unknown>>,
+    );
+    movedRecords += valsToMove.length;
+  }
+
+  const srcStoreName = snapshot.stores.find((s) => s.id === sourceStoreId)?.name || sourceStoreId;
+  const tgtStoreName = snapshot.stores.find((s) => s.id === targetStoreId)?.name || targetStoreId;
+
+  await deleteDocRecord('stores', sourceStoreId, {
+    actorEmail,
+    actorName,
+    module: 'governance',
+    action: 'LOJA_MESCLADA',
+    entityType: 'Loja',
+    entityName: `${srcStoreName} -> ${tgtStoreName}`,
+    details: `${movedRecords} registros transferidos de "${sourceStoreId}" para "${targetStoreId}" e loja duplicada excluída.`,
+    storeId: targetStoreId,
+  });
+
+  return { movedRecords };
+}
+

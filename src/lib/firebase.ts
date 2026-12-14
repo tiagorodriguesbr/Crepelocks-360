@@ -13,8 +13,7 @@ import {
 import {
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   doc,
   getDocFromServer,
   type Firestore,
@@ -35,9 +34,7 @@ function initDb(): Firestore {
   const rawDbId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId?.trim();
   const dbId = rawDbId && rawDbId !== '(default)' ? rawDbId : undefined;
   const cacheSettings = {
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-    }),
+    localCache: memoryLocalCache(),
     experimentalAutoDetectLongPolling: true,
   };
   try {
@@ -45,13 +42,7 @@ function initDb(): Firestore {
       ? initializeFirestore(app, cacheSettings, dbId)
       : initializeFirestore(app, cacheSettings);
   } catch {
-    try {
-      return dbId
-        ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, dbId)
-        : initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
-    } catch {
-      return dbId ? getFirestore(app, dbId) : getFirestore(app);
-    }
+    return dbId ? getFirestore(app, dbId) : getFirestore(app);
   }
 }
 

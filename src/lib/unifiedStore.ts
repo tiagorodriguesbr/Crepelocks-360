@@ -2,7 +2,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  enableNetwork,
   getDoc,
   getDocs,
   limit,
@@ -81,9 +80,14 @@ export async function syncOrBootstrapUserProfile(
   const isRootAdmin = isBootstrappedAdminUser(email, uid);
 
   const userRef = doc(db, 'users', uid);
+  let existingSnap;
   try {
-    await enableNetwork(db).catch(() => {});
-    const existingSnap = await getDoc(userRef);
+    existingSnap = await getDoc(userRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+  }
+
+  try {
     const inviteId = email ? emailToInviteId(email) : '';
     let invite: UserInvite | null = null;
 
