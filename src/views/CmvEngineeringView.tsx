@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -265,6 +265,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
   const [optimisticCatOrder, setOptimisticCatOrder] = useState<string[] | null>(null);
   const [draggedCatName, setDraggedCatName] = useState<string | null>(null);
+  const draggedCatRef = useRef<string | null>(null);
   const [dragOverCatName, setDragOverCatName] = useState<string | null>(null);
   const [confirmDeleteCatName, setConfirmDeleteCatName] = useState<string | null>(null);
   const [catDeleteBusy, setCatDeleteBusy] = useState(false);
@@ -359,7 +360,6 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [cmvCategories, ingredients]);
 
-  // Effective ingredients reflecting active store override (or global manual cost) and normalized base cost
   const effectiveIngredients = useMemo(() => {
     return ingredients.map((ing) => {
       const effCostKg = getEffectiveIngredientPurchaseCost(ing);
@@ -1154,12 +1154,16 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
     let cascadeNote = '';
     if (!isStoreOverrideMode) {
-      const mergedIngredients = editingIng
-        ? ingredients.map((i) => (i.id === record.id ? record : i))
-        : [...ingredients, record];
-      const { subsUpdated, prodsUpdated } = await cascadeCatalogCostsToDb(mergedIngredients, now, true);
-      if (subsUpdated > 0 || prodsUpdated > 0) {
-        cascadeNote = ` · ${prodsUpdated} ficha(s) e ${subsUpdated} sub-receita(s) recalculadas`;
+      try {
+        const mergedIngredients = editingIng
+          ? ingredients.map((i) => (i.id === record.id ? record : i))
+          : [...ingredients, record];
+        const { subsUpdated, prodsUpdated } = await cascadeCatalogCostsToDb(mergedIngredients, now, true);
+        if (subsUpdated > 0 || prodsUpdated > 0) {
+          cascadeNote = ` · ${prodsUpdated} ficha(s) e ${subsUpdated} sub-receita(s) recalculadas`;
+        }
+      } catch (err) {
+        console.warn('Recálculo em cascata ignorado:', err);
       }
     }
 
@@ -1220,13 +1224,19 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         details: `${updatedIngredients.length} insumos ajustados em ${pct > 0 ? '+' : ''}${pct}%`,
       });
 
-      const updatedMap = new Map(updatedIngredients.map((i) => [i.id, i]));
-      const mergedIngredients = ingredients.map((i) => updatedMap.get(i.id) || i);
-      const { prodsUpdated } = await cascadeCatalogCostsToDb(
-        mergedIngredients,
-        now,
-        cascadeSubsOnReajuste,
-      );
+      let prodsUpdated = 0;
+      try {
+        const updatedMap = new Map(updatedIngredients.map((i) => [i.id, i]));
+        const mergedIngredients = ingredients.map((i) => updatedMap.get(i.id) || i);
+        const res = await cascadeCatalogCostsToDb(
+          mergedIngredients,
+          now,
+          cascadeSubsOnReajuste,
+        );
+        prodsUpdated = res.prodsUpdated;
+      } catch (err) {
+        console.warn('Recálculo em cascata ignorado:', err);
+      }
 
       setShowBatchReajuste(false);
       flashToast(
@@ -2107,25 +2117,48 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setOptimisticCatOrder(nextNames);
 
     const now = new Date().toISOString();
-    const existingByKey = new Map<string, CmvCategoryRecord>();
+    const existingListByKey = new Map<string, CmvCategoryRecord[]>();
     cmvCategories
       .filter((c) => c.type === 'product')
-      .forEach((c) => existingByKey.set(c.name.trim().toLowerCase(), c));
+      .forEach((c) => {
+        const k = c.name.trim().toLowerCase();
+        const arr = existingListByKey.get(k) || [];
+        arr.push(c);
+        existingListByKey.set(k, arr);
+      });
 
-    const docsToSave: CmvCategoryRecord[] = nextNames.map((name, idx) => {
-      const existing = existingByKey.get(name.trim().toLowerCase());
-      return {
-        id: existing?.id || `cat_prod_${slugCatId(name)}_${idx}`,
-        name: existing?.name || name,
-        type: 'product',
-        alertThresholdPct: existing?.alertThresholdPct,
-        sortOrder: idx + 1,
-        updatedAt: now,
-      };
+    const docsToSave: CmvCategoryRecord[] = [];
+    nextNames.forEach((name, idx) => {
+      const matches = existingListByKey.get(name.trim().toLowerCase()) || [];
+      if (matches.length > 0) {
+        matches.forEach((existing) => {
+          docsToSave.push({
+            id: existing.id,
+            name: existing.name || name,
+            type: 'product',
+            alertThresholdPct: existing.alertThresholdPct,
+            sortOrder: idx + 1,
+            updatedAt: now,
+          });
+        });
+      } else {
+        docsToSave.push({
+          id: `cat_prod_${slugCatId(name)}_${idx}`,
+          name,
+          type: 'product',
+          sortOrder: idx + 1,
+          updatedAt: now,
+        });
+      }
     });
 
-    await upsertBatchRecords('cmv_categories', docsToSave);
-    flashToast(`Ordem das categorias atualizada.`);
+    try {
+      await upsertBatchRecords('cmv_categories', docsToSave);
+      flashToast(`Ordem das categorias atualizada.`);
+    } catch {
+      setOptimisticCatOrder(null);
+      flashToast(`Não foi possível salvar a nova ordem das categorias.`);
+    }
   };
 
   const handleRenameCategoryCascade = async (
@@ -2864,19 +2897,24 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                     }}
                     onDragStart={(e) => {
                       if (!isDraggable) return;
-                      setDraggedCatName(chip.name);
+                      draggedCatRef.current = chip.name;
                       e.dataTransfer.effectAllowed = 'move';
                       e.dataTransfer.setData('text/plain', chip.name);
+                      requestAnimationFrame(() => {
+                        setDraggedCatName(chip.name);
+                      });
                     }}
                     onDragOver={(e) => {
-                      if (!isDraggable || !draggedCatName) return;
+                      const activeSrc = draggedCatRef.current || draggedCatName;
+                      if (!isDraggable || !activeSrc) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = 'move';
                       if (dragOverCatName !== chip.name) {
                         setDragOverCatName(chip.name);
                       }
                     }}
-                    onDragLeave={() => {
+                    onDragLeave={(e) => {
+                      if (e.currentTarget.contains(e.relatedTarget as Node)) return;
                       if (dragOverCatName === chip.name) {
                         setDragOverCatName(null);
                       }
@@ -2884,7 +2922,8 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                     onDrop={(e) => {
                       e.preventDefault();
                       if (!isDraggable) return;
-                      const src = draggedCatName || e.dataTransfer.getData('text/plain');
+                      const src = draggedCatRef.current || draggedCatName || e.dataTransfer.getData('text/plain');
+                      draggedCatRef.current = null;
                       setDraggedCatName(null);
                       setDragOverCatName(null);
                       if (src && src !== chip.name) {
@@ -2892,17 +2931,18 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                       }
                     }}
                     onDragEnd={() => {
+                      draggedCatRef.current = null;
                       setDraggedCatName(null);
                       setDragOverCatName(null);
                     }}
                     title={chip.name}
-                    className={`group flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-all select-none ${
+                    className={`group flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors select-none ${
                       isSelected
                         ? 'border-[#193920] bg-[#193920] text-white dark:border-emerald-500 dark:bg-emerald-900'
                         : 'border-[#E2E7E2] bg-[#F6F8F6] hover:bg-white dark:border-[#223125] dark:bg-[#0B120D]'
-                    } ${isDragging ? 'opacity-50 scale-[0.98]' : ''} ${
+                    } ${isDragging ? 'opacity-50' : ''} ${
                       isDragOver ? 'ring-2 ring-[#193920] border-dashed dark:ring-emerald-400' : ''
-                    } ${isDraggable ? 'cursor-pointer' : 'cursor-pointer'}`}
+                    } cursor-pointer`}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
                       {isDraggable && (
