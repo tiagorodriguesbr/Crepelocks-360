@@ -1539,6 +1539,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   // ---------------- FULL PRODUCT TECHNICAL SHEET MODAL ----------------
   const [showProdModal, setShowProdModal] = useState(false);
   const [editingProd, setEditingProd] = useState<ProductRecipeRecord | null>(null);
+  const [replicaFromName, setReplicaFromName] = useState<string | null>(null);
   const [pName, setPName] = useState('');
   const [pClass, setPClass] = useState('Crepe Mega');
   const [pCat, setPCat] = useState('Classicos');
@@ -1572,9 +1573,22 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const [addPkgCost, setAddPkgCost] = useState('');
   const [addPkgChannel, setAddPkgChannel] = useState<'all' | 'loja' | 'delivery' | 'express'>('all');
 
-  const openProdEditor = (prod?: ProductRecipeRecord) => {
-    setEditingProd(prod || null);
-    setPName(prod?.name || '');
+  // ---------------- BATCH TECHNICAL SHEET REPLICATION ----------------
+  const [showBatchReplicaModal, setShowBatchReplicaModal] = useState(false);
+  const [replicaSourceCat, setReplicaSourceCat] = useState('all');
+  const [replicaTargetCat, setReplicaTargetCat] = useState('Crepe Midi Salgados');
+  const [replicaFindText, setReplicaFindText] = useState('Mega');
+  const [replicaReplaceText, setReplicaReplaceText] = useState('Midi');
+  const [replicaSuffix, setReplicaSuffix] = useState(' (Cópia)');
+  const [replicaWeightFactorPct, setReplicaWeightFactorPct] = useState('100');
+  const [replicaCopyPrices, setReplicaCopyPrices] = useState(true);
+  const [replicaSelectedIds, setReplicaSelectedIds] = useState<Set<string>>(new Set());
+  const [replicaBusy, setReplicaBusy] = useState(false);
+
+  const openProdEditor = (prod?: ProductRecipeRecord, asReplica = false) => {
+    setEditingProd(asReplica ? null : prod || null);
+    setReplicaFromName(asReplica && prod ? prod.name : null);
+    setPName(prod ? (asReplica ? `${prod.name} (Cópia)` : prod.name) : '');
     const defaultCat =
       catFilter !== 'all' && catFilter !== 'Sem Categoria'
         ? catFilter
@@ -1582,7 +1596,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setPClass(prod?.classification || defaultCat);
     setPCat(prod?.category || defaultCat);
     const override =
-      activeStoreFilter && prod?.storeOverrides
+      !asReplica && activeStoreFilter && prod?.storeOverrides
         ? prod.storeOverrides[activeStoreFilter]
         : undefined;
     const baseStore = override?.storePrice ?? prod?.storePrice ?? 0;
@@ -1593,8 +1607,8 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setPExpressPrice(String(baseExpress));
     setPStoreMarkupKey(prod?.storeMarkupKey || 'store');
     setPDeliveryMarkupKey(prod?.deliveryMarkupKey || 'delivery');
-    setPStoreMarkupConfirmed(Boolean(prod?.storeMarkupConfirmed));
-    setPDeliveryMarkupConfirmed(Boolean(prod?.deliveryMarkupConfirmed));
+    setPStoreMarkupConfirmed(asReplica ? false : Boolean(prod?.storeMarkupConfirmed));
+    setPDeliveryMarkupConfirmed(asReplica ? false : Boolean(prod?.deliveryMarkupConfirmed));
     setPPromoDiscountPct(String(prod?.promoDiscountPct ?? 0));
     setPComboDiscountType(prod?.comboDiscountType || 'pct');
     setPComboDiscountValue(String(prod?.comboDiscountValue ?? 0));
@@ -1616,6 +1630,211 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setAddItemDropdownOpen(false);
     setAddItemWeight('50');
     setShowProdModal(true);
+  };
+
+  const suggestTargetCatForSource = (srcCat: string): string => {
+    if (srcCat && /mega/i.test(srcCat)) {
+      const midiCandidate = srcCat.replace(/mega/gi, 'Midi');
+      const matched = productCategories.find(
+        (c) => c.trim().toLowerCase() === midiCandidate.trim().toLowerCase(),
+      );
+      if (matched) return matched;
+    }
+    const anyMidi = productCategories.find((c) => /midi/i.test(c));
+    if (srcCat && srcCat !== 'all' && productCategories.includes(srcCat)) {
+      return anyMidi && /mega/i.test(srcCat) ? anyMidi : srcCat;
+    }
+    return anyMidi || productCategories[0] || 'Sem Categoria';
+  };
+
+  const openBatchReplicaModal = () => {
+    const initialSrc =
+      catFilter !== 'all'
+        ? catFilter
+        : productCategories.find(
+            (c) =>
+              /mega/i.test(c) &&
+              products.some(
+                (p) => (p.category || p.classification || '').trim().toLowerCase() === c.toLowerCase(),
+              ),
+          ) || 'all';
+    setReplicaSourceCat(initialSrc);
+    setReplicaTargetCat(suggestTargetCatForSource(initialSrc));
+
+    const matchingProds =
+      initialSrc === 'all'
+        ? []
+        : products.filter((p) => {
+            const c = (p.category || p.classification || 'Sem Categoria').trim().toLowerCase();
+            return c === initialSrc.trim().toLowerCase();
+          });
+
+    const hasMega =
+      /mega/i.test(initialSrc) || matchingProds.some((p) => /\bmega\b/i.test(p.name));
+    setReplicaFindText(hasMega ? 'Mega' : '');
+    setReplicaReplaceText(hasMega ? 'Midi' : '');
+    setReplicaSuffix(' (Cópia)');
+    setReplicaWeightFactorPct('100');
+    setReplicaCopyPrices(true);
+    setReplicaSelectedIds(new Set(matchingProds.map((p) => p.id)));
+    setShowBatchReplicaModal(true);
+  };
+
+  const replicaSourceProducts = useMemo(() => {
+    const target = replicaSourceCat.trim().toLowerCase();
+    return products
+      .filter((p) => {
+        if (replicaSourceCat === 'all') return true;
+        const c = (p.category || p.classification || 'Sem Categoria').trim().toLowerCase();
+        return c === target || (p.classification || '').trim().toLowerCase() === target;
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [products, replicaSourceCat]);
+
+  const computeReplicatedName = (origName: string): string => {
+    const findClean = replicaFindText.trim();
+    let candidate = origName.trim();
+    if (findClean) {
+      const escaped = findClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(escaped, 'gi');
+      if (regex.test(candidate)) {
+        candidate = candidate.replace(regex, replicaReplaceText).replace(/\s{2,}/g, ' ').trim();
+      } else if (replicaSuffix.trim()) {
+        candidate = `${candidate}${replicaSuffix}`;
+      }
+    } else if (replicaSuffix.trim()) {
+      candidate = `${candidate}${replicaSuffix}`;
+    }
+    if (!candidate) candidate = `${origName.trim()} (Cópia)`;
+    if (candidate.toLowerCase() === origName.trim().toLowerCase()) {
+      candidate = `${candidate}${replicaSuffix.trim() ? replicaSuffix : ' (Cópia)'}`;
+    }
+    return candidate.slice(0, 160);
+  };
+
+  const replicaSelectedPreview = useMemo(() => {
+    const existingKeys = new Set(products.map((p) => p.name.trim().toLowerCase()));
+    const batchUsedKeys = new Set<string>();
+    return replicaSourceProducts
+      .filter((p) => replicaSelectedIds.has(p.id))
+      .map((src) => {
+        let nextName = computeReplicatedName(src.name);
+        let dedup = 2;
+        while (
+          (existingKeys.has(nextName.trim().toLowerCase()) ||
+            batchUsedKeys.has(nextName.trim().toLowerCase())) &&
+          dedup < 50
+        ) {
+          nextName = `${computeReplicatedName(src.name).slice(0, 150)} (${dedup})`;
+          dedup += 1;
+        }
+        batchUsedKeys.add(nextName.trim().toLowerCase());
+        return { src, nextName };
+      });
+  }, [
+    products,
+    replicaSourceProducts,
+    replicaSelectedIds,
+    replicaFindText,
+    replicaReplaceText,
+    replicaSuffix,
+  ]);
+
+  const handleConfirmBatchReplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit || replicaSelectedPreview.length === 0) return;
+    const rawPct = parseDecimalInput(replicaWeightFactorPct);
+    const factor = rawPct > 0 ? rawPct / 100 : 1;
+    const targetCatClean = replicaTargetCat.trim() || 'Sem Categoria';
+
+    const confirmed = await confirmAction({
+      message: `Você deseja mesmo replicar ${replicaSelectedPreview.length} ficha(s) técnica(s)?`,
+      detail: `Destino: ${targetCatClean} · Proporção dos pesos: ${Math.round(factor * 100)}%`,
+    });
+    if (!confirmed) return;
+
+    setReplicaBusy(true);
+    try {
+      const now = new Date().toISOString();
+      const baseTs = Date.now();
+      const newDocs: ProductRecipeRecord[] = replicaSelectedPreview.map(({ src, nextName }, idx) => {
+        const clonedItems: RecipeItemRecord[] = (src.items || []).slice(0, 100).map((it) => {
+          const nextWeight = Number((it.weight * factor).toFixed(4));
+          const nextCost = Number(((it.cost || 0) * factor).toFixed(2));
+          const itemCopy: RecipeItemRecord = {
+            ingredientName: it.ingredientName,
+            weight: nextWeight,
+            unit: it.unit,
+            cost: nextCost,
+            channel: it.channel || 'all',
+          };
+          if (it.ingredientId !== undefined) itemCopy.ingredientId = it.ingredientId;
+          if (it.productId !== undefined) itemCopy.productId = it.productId;
+          if (it.itemType !== undefined) itemCopy.itemType = it.itemType;
+          return itemCopy;
+        });
+
+        const clonedPkg: PackagingItemRecord[] = (src.packagingItems || [])
+          .slice(0, 30)
+          .map((pk) => ({
+            name: pk.name,
+            cost: pk.cost,
+            channel: pk.channel || 'all',
+          }));
+
+        const docRec: ProductRecipeRecord = {
+          id: `prod_${baseTs}_${idx}`,
+          name: nextName,
+          classification: targetCatClean,
+          category: targetCatClean,
+          items: clonedItems,
+          packagingItems: clonedPkg,
+          storePrice: replicaCopyPrices ? src.storePrice || 0 : 0,
+          ifoodPrice: replicaCopyPrices ? src.ifoodPrice || 0 : 0,
+          expressPrice: replicaCopyPrices ? src.expressPrice ?? src.storePrice ?? 0 : 0,
+          targetMarkup:
+            typeof src.targetMarkup === 'number'
+              ? src.targetMarkup
+              : cmvSettings.cards.store.markupDivisor,
+          storeMarkupConfirmed: false,
+          deliveryMarkupConfirmed: false,
+          updatedAt: now,
+        };
+        if (src.storeMarkupKey !== undefined) docRec.storeMarkupKey = src.storeMarkupKey;
+        if (src.deliveryMarkupKey !== undefined) docRec.deliveryMarkupKey = src.deliveryMarkupKey;
+        if (typeof src.promoDiscountPct === 'number') docRec.promoDiscountPct = src.promoDiscountPct;
+        if (src.comboDiscountType === 'pct' || src.comboDiscountType === 'brl') {
+          docRec.comboDiscountType = src.comboDiscountType;
+        }
+        if (typeof src.comboDiscountValue === 'number') {
+          docRec.comboDiscountValue = src.comboDiscountValue;
+        }
+        if (typeof src.skipDefaultPackaging === 'boolean') {
+          docRec.skipDefaultPackaging = src.skipDefaultPackaging;
+        }
+        if (src.notes) docRec.notes = src.notes;
+        return docRec;
+      });
+
+      await upsertBatchRecords('products', newDocs, {
+        actorEmail: currentUser.email,
+        actorName: currentUser.name,
+        module: 'cmv',
+        action: 'FICHAS_REPLICADAS_LOTE',
+        entityType: 'Produto',
+        entityName: targetCatClean,
+        details: `${newDocs.length} ficha(s) replicada(s) · Pesos: ${Math.round(factor * 100)}%`,
+        storeId: activeStoreFilter,
+      });
+
+      setShowBatchReplicaModal(false);
+      setCatFilter(targetCatClean);
+      flashToast(
+        `${newDocs.length} ficha(s) técnica(s) replicada(s) em "${targetCatClean}". Ajuste manualmente cada ficha conforme necessário.`,
+      );
+    } finally {
+      setReplicaBusy(false);
+    }
   };
 
   const handleAddRecipeItem = () => {
@@ -3833,14 +4052,24 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
             </div>
 
             {canEdit && (
-              <button
-                type="button"
-                onClick={() => openProdEditor()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-4 py-2.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 hover:bg-[#122B18]"
-              >
-                <Plus className="h-4 w-4" />
-                Nova Ficha Técnica
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openBatchReplicaModal}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#193920]/30 bg-[#EBF3EC] px-3.5 py-2.5 text-xs font-semibold text-[#193920] whitespace-nowrap shrink-0 hover:bg-[#DCEBDD] dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Replicar Fichas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openProdEditor()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-4 py-2.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 hover:bg-[#122B18]"
+                >
+                  <Plus className="h-4 w-4" />
+                  Nova Ficha Técnica
+                </button>
+              </div>
             )}
           </div>
 
@@ -4107,7 +4336,18 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                         >
                           {formatPct(chCmv)}
                         </td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <td className="px-4 py-3 text-right whitespace-nowrap space-x-3">
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openProdEditor(prod, true)}
+                              title={`Replicar ficha técnica de ${prod.name}`}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#193920] hover:underline dark:text-slate-300 dark:hover:text-emerald-400"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              Replicar
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openProdEditor(prod)}
@@ -5702,8 +5942,17 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
             <div className="flex items-center justify-between border-b border-[#E2E7E2] px-6 py-4 dark:border-[#223125]">
               <div>
                 <h3 className="font-display text-lg font-bold">
-                  {editingProd ? `Ficha Técnica — ${editingProd.name}` : 'Nova Ficha Técnica'}
+                  {editingProd
+                    ? `Ficha Técnica — ${editingProd.name}`
+                    : replicaFromName
+                      ? `Replicar Ficha Técnica (base: ${replicaFromName})`
+                      : 'Nova Ficha Técnica'}
                 </h3>
+                {replicaFromName && (
+                  <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                    Ajuste o nome, categoria e pesos dos insumos antes de salvar a nova ficha.
+                  </p>
+                )}
                 {activeStoreFilter && (
                   <p className="text-xs text-emerald-700 dark:text-emerald-400">
                     Override ativo para {stores.find((s) => s.id === activeStoreFilter)?.name}
@@ -5716,6 +5965,31 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
             </div>
 
             <div className="flex-1 space-y-5 overflow-y-auto p-6">
+              {replicaFromName && /\bmega\b/i.test(pName) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200">
+                  <span>Deseja converter o nome e a categoria automaticamente para Midi?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextName = pName
+                        .replace(/\bmega\b/gi, 'Midi')
+                        .replace(/\s*\(Cópia\)\s*$/i, '')
+                        .trim();
+                      setPName(nextName);
+                      const midiCat = productCategories.find(
+                        (c) => c.trim().toLowerCase() === pCat.replace(/mega/gi, 'Midi').trim().toLowerCase(),
+                      ) || productCategories.find((c) => /midi/i.test(c));
+                      if (midiCat) {
+                        setPCat(midiCat);
+                        setPClass(midiCat);
+                      }
+                    }}
+                    className="rounded-md bg-[#193920] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#122B18]"
+                  >
+                    Aplicar Mega → Midi
+                  </button>
+                </div>
+              )}
               <div className="grid gap-3 sm:grid-cols-3">
                 <input
                   type="text"
@@ -6249,7 +6523,17 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E7E2] px-6 py-4 dark:border-[#223125]">
-              <div>
+              <div className="flex flex-wrap items-center gap-2">
+                {editingProd && canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => openProdEditor(editingProd, true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#193920]/30 bg-[#EBF3EC] px-3 py-2 text-xs font-semibold text-[#193920] hover:bg-[#DCEBDD] dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Replicar Ficha
+                  </button>
+                )}
                 {editingProd && canAdmin && (
                   <button
                     type="button"
@@ -6283,7 +6567,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   type="submit"
                   className="rounded-lg bg-[#193920] px-5 py-2 text-xs font-semibold text-white"
                 >
-                  Salvar Ficha Técnica
+                  {replicaFromName ? 'Criar Ficha Replicada' : 'Salvar Ficha Técnica'}
                 </button>
               </div>
             </div>
@@ -7212,6 +7496,242 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 {bulkBusy
                   ? 'Inserindo...'
                   : `Inserir ${parsedBulkProductNames.newNames.length} Produto(s)`}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ===================== MODAL: BATCH TECHNICAL SHEET REPLICATION ===================== */}
+      {showBatchReplicaModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={handleConfirmBatchReplication}
+            className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#E2E7E2] bg-white dark:border-[#223125] dark:bg-[#121C14]"
+          >
+            <div className="flex items-center justify-between border-b border-[#E2E7E2] px-6 py-4 dark:border-[#223125]">
+              <div>
+                <h3 className="font-display text-lg font-bold">
+                  Replicar Fichas Técnicas
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Copie fichas prontas (ex.: Crepes Mega → Midis) com todos os insumos e depois ajuste os pesos manualmente
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowBatchReplicaModal(false)}>
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-200">
+                    Categoria de Origem (copiar de)
+                  </label>
+                  <select
+                    value={replicaSourceCat}
+                    onChange={(e) => {
+                      const nextSrc = e.target.value;
+                      setReplicaSourceCat(nextSrc);
+                      setReplicaTargetCat(suggestTargetCatForSource(nextSrc));
+                      const matching =
+                        nextSrc === 'all'
+                          ? []
+                          : products.filter((p) => {
+                              const c = (p.category || p.classification || 'Sem Categoria').trim().toLowerCase();
+                              return c === nextSrc.trim().toLowerCase();
+                            });
+                      const hasMega =
+                        /mega/i.test(nextSrc) || matching.some((p) => /\bmega\b/i.test(p.name));
+                      setReplicaFindText(hasMega ? 'Mega' : '');
+                      setReplicaReplaceText(hasMega ? 'Midi' : '');
+                      setReplicaSelectedIds(new Set(matching.map((p) => p.id)));
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 dark:border-[#223125] dark:bg-[#0B120D]"
+                  >
+                    <option value="all">Todas as Categorias ({products.length})</option>
+                    {classificationChips.map((c) => (
+                      <option key={c.name} value={c.name}>
+                        {c.name} ({c.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-200">
+                    Categoria de Destino (salvar em)
+                  </label>
+                  <select
+                    value={replicaTargetCat}
+                    onChange={(e) => setReplicaTargetCat(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 dark:border-[#223125] dark:bg-[#0B120D]"
+                  >
+                    <option value="Sem Categoria">Sem Categoria</option>
+                    {productCategories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-200">
+                    Substituir texto no nome
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ex.: Mega"
+                    value={replicaFindText}
+                    onChange={(e) => setReplicaFindText(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 dark:border-[#223125] dark:bg-[#0B120D]"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-200">
+                    Por
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ex.: Midi"
+                    value={replicaReplaceText}
+                    onChange={(e) => setReplicaReplaceText(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 dark:border-[#223125] dark:bg-[#0B120D]"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-200">
+                    Proporção dos pesos (%)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={replicaWeightFactorPct}
+                    onChange={(e) => setReplicaWeightFactorPct(sanitizeDecimalText(e.target.value))}
+                    className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 font-mono dark:border-[#223125] dark:bg-[#0B120D]"
+                  />
+                  <p className="mt-0.5 text-[10px] text-slate-500">
+                    100% copia exatamente igual para ajustar depois
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={replicaCopyPrices}
+                    onChange={(e) => setReplicaCopyPrices(e.target.checked)}
+                  />
+                  Copiar preços de venda atuais (desmarque para começar zerado)
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReplicaSelectedIds(new Set(replicaSourceProducts.map((p) => p.id)))
+                    }
+                    className="rounded border border-[#E2E7E2] px-2.5 py-1 font-medium hover:bg-[#F6F8F6] dark:border-[#223125] dark:hover:bg-[#18261B]"
+                  >
+                    Marcar Todas ({replicaSourceProducts.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReplicaSelectedIds(new Set())}
+                    className="rounded border border-[#E2E7E2] px-2.5 py-1 font-medium hover:bg-[#F6F8F6] dark:border-[#223125] dark:hover:bg-[#18261B]"
+                  >
+                    Desmarcar
+                  </button>
+                </div>
+              </div>
+
+              <div className="max-h-56 overflow-y-auto rounded-lg border border-[#E2E7E2] divide-y divide-[#E2E7E2] dark:border-[#223125] dark:divide-[#223125]">
+                {replicaSourceProducts.length === 0 ? (
+                  <p className="p-4 text-center text-slate-500">
+                    Nenhuma ficha técnica encontrada na categoria selecionada.
+                  </p>
+                ) : (
+                  replicaSourceProducts.map((p) => {
+                    const checked = replicaSelectedIds.has(p.id);
+                    const sum = productSummaries.get(p.id);
+                    return (
+                      <label
+                        key={p.id}
+                        className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2 hover:bg-[#F6F8F6]/70 dark:hover:bg-[#18261B]/40"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setReplicaSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(p.id);
+                                else next.delete(p.id);
+                                return next;
+                              });
+                            }}
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                              {p.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {p.category || p.classification || 'Sem Categoria'} · {p.items.length}{' '}
+                              itens
+                            </p>
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[11px] text-slate-500">
+                          {sum ? formatBRL(sum.totalStoreCost) : ''}
+                        </span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+
+              {replicaSelectedPreview.length > 0 && (
+                <div className="rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] p-3 dark:border-[#223125] dark:bg-[#0B120D]">
+                  <p className="mb-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                    Prévia das fichas que serão criadas em &ldquo;{replicaTargetCat}&rdquo; ({replicaSelectedPreview.length}):
+                  </p>
+                  <div className="max-h-28 space-y-1 overflow-y-auto font-mono text-[11px]">
+                    {replicaSelectedPreview.map(({ src, nextName }) => (
+                      <div key={src.id} className="flex items-center justify-between gap-2">
+                        <span className="truncate text-slate-500">{src.name}</span>
+                        <span className="shrink-0 text-slate-400">→</span>
+                        <span className="truncate font-semibold text-[#193920] dark:text-emerald-400">
+                          {nextName}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[#E2E7E2] px-6 py-4 dark:border-[#223125]">
+              <button
+                type="button"
+                onClick={() => setShowBatchReplicaModal(false)}
+                className="rounded-lg border border-[#E2E7E2] px-4 py-2 text-xs font-medium"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={replicaBusy || replicaSelectedPreview.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {replicaBusy
+                  ? 'Replicando...'
+                  : `Replicar ${replicaSelectedPreview.length} Ficha(s)`}
               </button>
             </div>
           </form>
