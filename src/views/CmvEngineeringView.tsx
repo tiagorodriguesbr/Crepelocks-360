@@ -283,6 +283,50 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     };
   }, [canEdit, cmvCategories]);
 
+  // Ensure default ingredient categories exist in cmv_categories once
+  useEffect(() => {
+    if (!canEdit) return;
+    if (typeof window !== 'undefined' && localStorage.getItem('crepelocks_ing_cats_seeded_v1') === '1') {
+      return;
+    }
+    const existingKeys = new Set(
+      cmvCategories
+        .filter((c) => c.type === 'ingredient')
+        .map((c) => c.name.trim().toLowerCase()),
+    );
+    const now = new Date().toISOString();
+    const missing: CmvCategoryRecord[] = DEFAULT_ING_CATEGORIES.filter(
+      (name) => !existingKeys.has(name.trim().toLowerCase()),
+    ).map((name, idx) => ({
+      id: `cat_ing_${slugCatId(name) || 'cat'}`,
+      name,
+      type: 'ingredient',
+      sortOrder: idx + 1,
+      updatedAt: now,
+    }));
+
+    if (missing.length === 0) {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('crepelocks_ing_cats_seeded_v1', '1');
+      }
+      return;
+    }
+
+    let cancelled = false;
+    upsertBatchRecords('cmv_categories', missing)
+      .then(() => {
+        if (!cancelled && typeof window !== 'undefined') {
+          localStorage.setItem('crepelocks_ing_cats_seeded_v1', '1');
+        }
+      })
+      .catch(() => {
+        // Retry on next mount if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canEdit, cmvCategories]);
+
   const [optimisticCatOrder, setOptimisticCatOrder] = useState<string[] | null>(null);
   const [draggedCatName, setDraggedCatName] = useState<string | null>(null);
   const draggedCatRef = useRef<string | null>(null);
@@ -290,9 +334,16 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const [confirmDeleteCatName, setConfirmDeleteCatName] = useState<string | null>(null);
   const [catDeleteBusy, setCatDeleteBusy] = useState(false);
 
+  const [optimisticIngCatOrder, setOptimisticIngCatOrder] = useState<string[] | null>(null);
+  const [draggedIngCatName, setDraggedIngCatName] = useState<string | null>(null);
+  const draggedIngCatRef = useRef<string | null>(null);
+  const [dragOverIngCatName, setDragOverIngCatName] = useState<string | null>(null);
+  const [confirmDeleteIngCatName, setConfirmDeleteIngCatName] = useState<string | null>(null);
+
   // Clear optimistic drag order once Firestore snapshot catches up
   useEffect(() => {
     setOptimisticCatOrder(null);
+    setOptimisticIngCatOrder(null);
   }, [cmvCategories]);
 
   // Category cards: ALWAYS includes created product categories (even when count is 0) + product categories in use, ordered by sortOrder
@@ -371,14 +422,84 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     return CREPELOCKS_MENU_CATEGORIES;
   }, [classificationChips]);
 
+  const ingredientCategoryChips = useMemo(() => {
+    const labelByKey = new Map<string, string>();
+    const countsByKey = new Map<string, number>();
+    const orderByKey = new Map<string, number>();
+
+    const ensureKey = (raw: string) => {
+      const clean = raw.trim();
+      const key = clean.toLowerCase();
+      if (!labelByKey.has(key)) labelByKey.set(key, clean);
+      if (!countsByKey.has(key)) countsByKey.set(key, 0);
+      return key;
+    };
+
+    const storedIngCats = cmvCategories.filter((c) => c.type === 'ingredient');
+    if (storedIngCats.length === 0) {
+      DEFAULT_ING_CATEGORIES.forEach((name) => {
+        ensureKey(name);
+      });
+    } else {
+      storedIngCats.forEach((c) => {
+        if (c.name.trim()) {
+          const k = ensureKey(c.name);
+          if (typeof c.sortOrder === 'number') {
+            orderByKey.set(k, c.sortOrder);
+          }
+        }
+      });
+    }
+
+    for (const ing of ingredients) {
+      const cat = (ing.category || 'Sem Categoria').trim();
+      const key = ensureKey(cat);
+      countsByKey.set(key, (countsByKey.get(key) || 0) + 1);
+    }
+
+    const optIdx = new Map<string, number>();
+    if (optimisticIngCatOrder) {
+      optimisticIngCatOrder.forEach((name, idx) => optIdx.set(name.trim().toLowerCase(), idx));
+    }
+
+    return Array.from(labelByKey.entries())
+      .map(([key, name]) => ({
+        name,
+        count: countsByKey.get(key) || 0,
+        sortOrder: orderByKey.get(key),
+      }))
+      .sort((a, b) => {
+        const keyA = a.name.toLowerCase();
+        const keyB = b.name.toLowerCase();
+        if (keyA === 'sem categoria' && keyB !== 'sem categoria') return 1;
+        if (keyB === 'sem categoria' && keyA !== 'sem categoria') return -1;
+
+        if (optimisticIngCatOrder) {
+          const oa = optIdx.get(keyA) ?? 99999;
+          const ob = optIdx.get(keyB) ?? 99999;
+          if (oa !== ob) return oa - ob;
+        }
+
+        const sa = a.sortOrder ?? 99999;
+        const sb = b.sortOrder ?? 99999;
+        if (sa !== sb) return sa - sb;
+
+        const idxA = DEFAULT_ING_CATEGORIES.findIndex((x) => x.toLowerCase() === keyA);
+        const idxB = DEFAULT_ING_CATEGORIES.findIndex((x) => x.toLowerCase() === keyB);
+        if (idxA >= 0 && idxB >= 0) return idxA - idxB;
+        if (idxA >= 0) return -1;
+        if (idxB >= 0) return 1;
+        return a.name.localeCompare(b.name, 'pt-BR');
+      });
+  }, [cmvCategories, ingredients, optimisticIngCatOrder]);
+
   const ingredientCategories = useMemo(() => {
-    const set = new Set<string>(DEFAULT_ING_CATEGORIES);
-    cmvCategories.filter((c) => c.type === 'ingredient').forEach((c) => set.add(c.name));
-    ingredients.forEach((i) => {
-      if (i.category) set.add(i.category);
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  }, [cmvCategories, ingredients]);
+    const names = ingredientCategoryChips
+      .map((c) => c.name)
+      .filter((n) => n.trim().toLowerCase() !== 'sem categoria');
+    if (names.length > 0) return names;
+    return DEFAULT_ING_CATEGORIES;
+  }, [ingredientCategoryChips]);
 
   const effectiveIngredients = useMemo(() => {
     return ingredients.map((ing) => {
@@ -581,8 +702,13 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
   const filteredIngredients = useMemo(() => {
     const q = normalizeIngredientKey(ingSearch);
+    const targetCatKey = ingCatFilter.trim().toLowerCase();
     return ingredients
-      .filter((i) => ingCatFilter === 'all' || i.category === ingCatFilter)
+      .filter(
+        (i) =>
+          ingCatFilter === 'all' ||
+          (i.category || 'Sem Categoria').trim().toLowerCase() === targetCatKey,
+      )
       .filter(
         (i) =>
           !q ||
@@ -2281,6 +2407,120 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     }
   };
 
+  const handleDeleteIngredientCategory = async (catName: string) => {
+    if (!canAdmin) return;
+    const targetKey = catName.trim().toLowerCase();
+    if (!targetKey || targetKey === 'sem categoria') return;
+    const confirmed = await confirmAction({
+      variant: 'danger',
+      title: 'Excluir categoria de insumo',
+      message: `Você deseja mesmo excluir a categoria "${catName}"?`,
+      detail: 'Os insumos vinculados serão movidos para "Sem Categoria".',
+    });
+    if (!confirmed) return;
+    setCatDeleteBusy(true);
+    try {
+      const now = new Date().toISOString();
+      const affectedIngredients = ingredients.filter(
+        (i) => (i.category || '').trim().toLowerCase() === targetKey,
+      );
+      if (affectedIngredients.length > 0) {
+        await upsertBatchRecords(
+          'ingredients',
+          affectedIngredients.map((i) => ({
+            ...i,
+            category: 'Sem Categoria',
+            updatedAt: now,
+          })),
+        );
+      }
+      const matchingDocs = cmvCategories.filter(
+        (c) => c.type === 'ingredient' && c.name.trim().toLowerCase() === targetKey,
+      );
+      for (const d of matchingDocs) {
+        await deleteDocRecord('cmv_categories', d.id);
+      }
+      if (ingCatFilter.trim().toLowerCase() === targetKey) {
+        setIngCatFilter('all');
+      }
+      setConfirmDeleteIngCatName(null);
+      flashToast(
+        affectedIngredients.length > 0
+          ? `Categoria "${catName}" excluída (${affectedIngredients.length} insumo(s) movido(s) para Sem Categoria).`
+          : `Categoria "${catName}" excluída.`,
+      );
+    } finally {
+      setCatDeleteBusy(false);
+    }
+  };
+
+  const handleReorderIngredientCategories = async (sourceName: string, targetName: string) => {
+    if (!canEdit) return;
+    const srcKey = sourceName.trim().toLowerCase();
+    const tgtKey = targetName.trim().toLowerCase();
+    if (!srcKey || !tgtKey || srcKey === tgtKey) return;
+
+    const orderedNames = ingredientCategoryChips
+      .map((c) => c.name)
+      .filter((n) => n.trim().toLowerCase() !== 'sem categoria');
+    const fromIdx = orderedNames.findIndex((n) => n.trim().toLowerCase() === srcKey);
+    const toIdx = orderedNames.findIndex((n) => n.trim().toLowerCase() === tgtKey);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+
+    const nextNames = [...orderedNames];
+    const [moved] = nextNames.splice(fromIdx, 1);
+    nextNames.splice(toIdx, 0, moved);
+
+    setOptimisticIngCatOrder(nextNames);
+
+    const now = new Date().toISOString();
+    const existingListByKey = new Map<string, CmvCategoryRecord[]>();
+    cmvCategories
+      .filter((c) => c.type === 'ingredient')
+      .forEach((c) => {
+        const k = c.name.trim().toLowerCase();
+        const arr = existingListByKey.get(k) || [];
+        arr.push(c);
+        existingListByKey.set(k, arr);
+      });
+
+    const docsToSave: CmvCategoryRecord[] = [];
+    nextNames.forEach((name, idx) => {
+      const matches = existingListByKey.get(name.trim().toLowerCase()) || [];
+      if (matches.length > 0) {
+        matches.forEach((existing) => {
+          const nextDoc: CmvCategoryRecord = {
+            id: existing.id,
+            name: existing.name || name,
+            type: 'ingredient',
+            sortOrder: idx + 1,
+            updatedAt: now,
+          };
+          if (typeof existing.alertThresholdPct === 'number') {
+            nextDoc.alertThresholdPct = existing.alertThresholdPct;
+          }
+          docsToSave.push(nextDoc);
+        });
+      } else {
+        docsToSave.push({
+          id: `cat_ing_${slugCatId(name) || 'cat'}_${idx}`,
+          name,
+          type: 'ingredient',
+          sortOrder: idx + 1,
+          updatedAt: now,
+        });
+      }
+    });
+
+    try {
+      await upsertBatchRecords('cmv_categories', docsToSave);
+      flashToast(`Ordem das categorias de insumos atualizada.`);
+    } catch {
+      setOptimisticIngCatOrder(null);
+      flashToast(`Não foi possível salvar a nova ordem das categorias de insumos.`);
+    }
+  };
+
   const handleRenameCategoryCascade = async (
     oldName: string,
     newNameRaw: string,
@@ -3900,6 +4140,208 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       {/* ===================== TAB: BASE DE CUSTOS / INSUMOS ===================== */}
       {tab === 'ingredients' && (
         <div className="space-y-4">
+          {/* Categorias de Insumos no Topo (4 colunas, seleção + clique e arrasta + exclusão) */}
+          <div className="rounded-xl border border-[#E2E7E2] bg-white p-4 dark:border-[#223125] dark:bg-[#121C14]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  Categorias da Base de Custos ({ingredientCategoryChips.length})
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Clique para filtrar os insumos · Clique e arraste para organizar a ordem
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDeleteIngCatName(null);
+                    setIngCatFilter('all');
+                  }}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    ingCatFilter === 'all'
+                      ? 'border-[#193920] bg-[#193920] text-white'
+                      : 'border-[#E2E7E2] bg-[#F6F8F6] text-slate-700 hover:bg-white dark:border-[#223125] dark:bg-[#0B120D] dark:text-slate-200'
+                  }`}
+                >
+                  Todas ({ingredients.length})
+                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatType('ingredient');
+                      setShowCatModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#193920]/30 bg-[#EBF3EC] px-3 py-1.5 text-xs font-semibold text-[#193920] hover:bg-[#DCEBDD] dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Nova Categoria
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {ingredientCategoryChips.map((chip) => {
+                const isSelected =
+                  ingCatFilter.trim().toLowerCase() === chip.name.trim().toLowerCase();
+                const isVirtualUnassigned = chip.name.trim().toLowerCase() === 'sem categoria';
+                const isDraggable = canEdit && !isVirtualUnassigned;
+                const isDragging = draggedIngCatName === chip.name;
+                const isDragOver =
+                  dragOverIngCatName === chip.name && draggedIngCatName !== chip.name;
+                const isConfirmingDel = confirmDeleteIngCatName === chip.name;
+
+                return (
+                  <div
+                    key={chip.name}
+                    role="button"
+                    tabIndex={0}
+                    draggable={isDraggable}
+                    onClick={() => {
+                      setConfirmDeleteIngCatName(null);
+                      setIngCatFilter(isSelected ? 'all' : chip.name);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setConfirmDeleteIngCatName(null);
+                        setIngCatFilter(isSelected ? 'all' : chip.name);
+                      }
+                    }}
+                    onDragStart={(e) => {
+                      if (!isDraggable) return;
+                      draggedIngCatRef.current = chip.name;
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', chip.name);
+                      requestAnimationFrame(() => {
+                        setDraggedIngCatName(chip.name);
+                      });
+                    }}
+                    onDragOver={(e) => {
+                      const activeSrc = draggedIngCatRef.current || draggedIngCatName;
+                      if (!isDraggable || !activeSrc) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverIngCatName !== chip.name) {
+                        setDragOverIngCatName(chip.name);
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                      if (dragOverIngCatName === chip.name) {
+                        setDragOverIngCatName(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (!isDraggable) return;
+                      const src =
+                        draggedIngCatRef.current ||
+                        draggedIngCatName ||
+                        e.dataTransfer.getData('text/plain');
+                      draggedIngCatRef.current = null;
+                      setDraggedIngCatName(null);
+                      setDragOverIngCatName(null);
+                      if (src && src !== chip.name) {
+                        handleReorderIngredientCategories(src, chip.name);
+                      }
+                    }}
+                    onDragEnd={() => {
+                      draggedIngCatRef.current = null;
+                      setDraggedIngCatName(null);
+                      setDragOverIngCatName(null);
+                    }}
+                    title={chip.name}
+                    className={`group flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors select-none ${
+                      isSelected
+                        ? 'border-[#193920] bg-[#193920] text-white dark:border-emerald-500 dark:bg-emerald-900'
+                        : 'border-[#E2E7E2] bg-[#F6F8F6] hover:bg-white dark:border-[#223125] dark:bg-[#0B120D]'
+                    } ${isDragging ? 'opacity-50' : ''} ${
+                      isDragOver ? 'ring-2 ring-[#193920] border-dashed dark:ring-emerald-400' : ''
+                    } cursor-pointer`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      {isDraggable && (
+                        <GripVertical
+                          className={`h-3.5 w-3.5 shrink-0 cursor-grab active:cursor-grabbing ${
+                            isSelected ? 'text-emerald-200' : 'text-slate-400'
+                          }`}
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`truncate text-xs font-bold ${
+                            isSelected ? 'text-white' : 'text-slate-900 dark:text-slate-100'
+                          }`}
+                        >
+                          {chip.name}
+                        </p>
+                        <p
+                          className={`truncate text-[10px] ${
+                            isSelected ? 'text-emerald-100' : 'text-slate-500'
+                          }`}
+                        >
+                          {chip.count === 0
+                            ? 'Sem insumos vinculados'
+                            : `${chip.count} ${chip.count === 1 ? 'insumo' : 'insumos'}`}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className={`font-mono text-xs font-bold tabular-nums ${
+                          isSelected ? 'text-white' : 'text-[#193920] dark:text-emerald-400'
+                        }`}
+                      >
+                        {chip.count}
+                      </span>
+                      {canAdmin && !isVirtualUnassigned && (
+                        isConfirmingDel ? (
+                          <button
+                            type="button"
+                            disabled={catDeleteBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteIngredientCategory(chip.name);
+                            }}
+                            title="Confirmar exclusão da categoria"
+                            className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                          >
+                            Excluir?
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={catDeleteBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (chip.count === 0) {
+                                handleDeleteIngredientCategory(chip.name);
+                              } else {
+                                setConfirmDeleteIngCatName(chip.name);
+                              }
+                            }}
+                            title={`Excluir categoria "${chip.name}"`}
+                            className={`rounded p-1 transition-colors ${
+                              isSelected
+                                ? 'text-emerald-100 hover:bg-red-600 hover:text-white'
+                                : 'text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400'
+                            }`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E7E2] bg-white p-4 dark:border-[#223125] dark:bg-[#121C14]">
             <div className="flex flex-1 flex-wrap items-center gap-2.5">
               <div className="relative min-w-[220px] flex-1">
@@ -3912,18 +4354,16 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   className="w-full rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] py-2 pr-3 pl-9 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
                 />
               </div>
-              <select
-                value={ingCatFilter}
-                onChange={(e) => setIngCatFilter(e.target.value)}
-                className="rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
-              >
-                <option value="all">Todas categorias ({ingredients.length})</option>
-                {ingredientCategories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
+              {ingCatFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setIngCatFilter('all')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#193920]/30 bg-[#EBF3EC] px-2.5 py-1.5 text-xs font-semibold text-[#193920] hover:bg-[#DCEBDD] dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                >
+                  {ingCatFilter}
+                  <X className="h-3 w-3" />
+                </button>
+              )}
             </div>
             <div className="flex items-center gap-2">
               {canEdit && (
@@ -4687,13 +5127,15 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                                 Renomear
                               </button>
                             )}
-                            {canAdmin && (storedDoc || catType === 'product') && (
+                            {canAdmin && (storedDoc || catType === 'product' || catType === 'ingredient') && (
                               <button
                                 type="button"
                                 disabled={catDeleteBusy}
                                 onClick={async () => {
                                   if (catType === 'product') {
                                     await handleDeleteProductCategory(catName);
+                                  } else if (catType === 'ingredient') {
+                                    await handleDeleteIngredientCategory(catName);
                                   } else if (storedDoc) {
                                     const confirmed = await confirmAction({
                                       variant: 'danger',
@@ -6530,6 +6972,8 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                         onClick={async () => {
                           if (catType === 'product') {
                             await handleDeleteProductCategory(c.name);
+                          } else if (catType === 'ingredient') {
+                            await handleDeleteIngredientCategory(c.name);
                           } else {
                             const confirmed = await confirmAction({
                               variant: 'danger',
