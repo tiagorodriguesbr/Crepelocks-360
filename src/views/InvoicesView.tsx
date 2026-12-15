@@ -23,7 +23,9 @@ import {
   X,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { notifyAction } from '../lib/actionToast';
 import { formatBRL } from '../lib/cmvMath';
+import { confirmAction } from '../lib/confirmAction';
 import { exportRowsToExcel, exportTableToPdf } from '../lib/exportService';
 import {
   commitBatchDocs,
@@ -464,6 +466,12 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
       }
     }
 
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar esta célula da nota fiscal?',
+      detail: `${updated.supplierName} (${col}): ${oldVal || 'vazio'} -> ${val || 'vazio'}`,
+    });
+    if (!confirmed) return;
+
     await upsertDocRecord('invoices', updated, {
       actorEmail: currentUser.email,
       actorName: currentUser.name,
@@ -474,6 +482,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
       details: `Edição rápida Excel (${col}): ${oldVal} -> ${val}`,
       storeId: updated.storeId,
     });
+    notifyAction(`Nota "${updated.supplierName}" atualizada.`);
   };
 
   const openNewInvoice = (openCameraFirst = false) => {
@@ -524,6 +533,11 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
 
   const handleSaveInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar as alterações desta nota fiscal?',
+      detail: `${fSupplier.trim() || 'Nota Fiscal'} · ${formatBRL(Number(fAmount) || 0)}`,
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     const id =
       editingInvoice?.id ||
@@ -562,9 +576,20 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
       storeId: record.storeId,
     });
     setShowModal(false);
+    notifyAction(
+      editingInvoice
+        ? `Nota "${record.supplierName}" atualizada (${formatBRL(record.amount)}).`
+        : `Nota "${record.supplierName}" lançada (${formatBRL(record.amount)}).`,
+    );
   };
 
   const handleQuickPay = async (inv: InvoiceRecord) => {
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo confirmar o pagamento desta nota fiscal?',
+      detail: `${inv.supplierName} (${inv.invoiceCode || 'S/N'}) · ${formatBRL(inv.amount)}`,
+      confirmLabel: 'Sim, confirmar pagamento',
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     await upsertDocRecord(
       'invoices',
@@ -586,6 +611,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
         storeId: inv.storeId,
       },
     );
+    notifyAction(`Pagamento confirmado: "${inv.supplierName}" (${formatBRL(inv.amount)}).`);
   };
 
   const handleBulkPayChecked = async () => {
@@ -601,6 +627,12 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
         updatedAt: now,
       }));
     if (toUpdate.length === 0) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo dar baixa em lote nas notas selecionadas?',
+      detail: `${toUpdate.length} nota(s) serão marcadas como PAGAS.`,
+      confirmLabel: 'Sim, baixar notas',
+    });
+    if (!confirmed) return;
     await commitBatchDocs(
       'invoices',
       toUpdate as unknown as Array<{ id: string } & Record<string, unknown>>,
@@ -616,9 +648,17 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
     });
     setCheckedIds(new Set());
     setImportFeedback(`${toUpdate.length} nota(s) marcada(s) como PAGO em lote.`);
+    notifyAction(`${toUpdate.length} nota(s) marcada(s) como PAGO.`);
   };
 
   const handleDelete = async (inv: InvoiceRecord) => {
+    const confirmed = await confirmAction({
+      variant: 'danger',
+      title: 'Excluir nota fiscal',
+      message: `Você deseja mesmo excluir a nota de "${inv.supplierName}"?`,
+      detail: `${inv.invoiceCode || 'S/N'} · ${formatBRL(inv.amount)}`,
+    });
+    if (!confirmed) return;
     await deleteDocRecord('invoices', inv.id, {
       actorEmail: currentUser.email,
       actorName: currentUser.name,
@@ -629,6 +669,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
       details: `Exclusão de nota no valor de ${formatBRL(inv.amount)}`,
       storeId: inv.storeId,
     });
+    notifyAction(`Nota "${inv.supplierName}" excluída.`);
   };
 
   const handleCopyBarcode = async (inv: InvoiceRecord) => {
@@ -637,6 +678,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
       await navigator.clipboard.writeText(inv.barcode);
       setCopiedId(inv.id);
       setTimeout(() => setCopiedId((prev) => (prev === inv.id ? null : prev)), 1800);
+      notifyAction('Código de barras copiado.', 'info', 2500);
     } catch {
       // ignore clipboard restriction
     }
@@ -665,6 +707,12 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
 
   const handleConfirmExcelImport = async () => {
     if (!previewRows || previewRows.length === 0) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo importar as notas fiscais desta planilha?',
+      detail: `${previewRows.length} nota(s) de "${previewFilename}"`,
+      confirmLabel: 'Sim, importar notas',
+    });
+    if (!confirmed) return;
     const count = await commitBatchDocs(
       'invoices',
       previewRows as unknown as Array<{ id: string } & Record<string, unknown>>,

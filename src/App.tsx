@@ -37,6 +37,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ActionToastHost } from './components/ActionToastHost';
+import { ConfirmActionDialog } from './components/ConfirmActionDialog';
 import { LoginScreen } from './components/LoginScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -323,7 +325,7 @@ function CrepelocksApp() {
             setHasPersistedStores(true);
           }
         },
-        100,
+        200,
         undefined,
         idScope,
       ),
@@ -334,14 +336,14 @@ function CrepelocksApp() {
         subscribeCollectionList<InvoiceRecord>(
           'invoices',
           setInvoices,
-          500,
+          1000,
           undefined,
           storeIdScope,
         ),
         subscribeCollectionList<MonthlySalesRecord>(
           'monthly_sales',
           setMonthlySales,
-          400,
+          2000,
           undefined,
           storeIdScope,
         ),
@@ -370,7 +372,7 @@ function CrepelocksApp() {
         subscribeCollectionList<StorePayment>(
           'payments',
           setPayments,
-          400,
+          1000,
           undefined,
           storeIdScope,
         ),
@@ -1475,6 +1477,8 @@ function CrepelocksApp() {
       />
 
       <OfflineIndicator />
+      <ActionToastHost />
+      <ConfirmActionDialog />
     </div>
   );
 }

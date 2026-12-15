@@ -29,6 +29,8 @@ import {
   getFirestoreErrorMessage,
   sendPasswordReset,
 } from '../lib/firebase';
+import { notifyAction } from '../lib/actionToast';
+import { confirmAction } from '../lib/confirmAction';
 import { downloadUnifiedBackupJson } from '../lib/exportService';
 import {
   emailToInviteId,
@@ -439,6 +441,12 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
       return;
     }
 
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar as alterações deste usuário?',
+      detail: `${uName.trim() || email.split('@')[0]} (${email})`,
+    });
+    if (!confirmed) return;
+
     setUSaving(true);
     setUModalError(null);
 
@@ -505,20 +513,17 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
       );
 
       if (createdUid) {
-        setUserFeedbackMsg({
-          type: 'success',
-          text: `Usuário ${displayName} (${email}) criado com e-mail e senha definidos. Sua sessão de administrador foi mantida.`,
-        });
+        const msg = `Usuário ${displayName} (${email}) criado com e-mail e senha definidos. Sua sessão de administrador foi mantida.`;
+        setUserFeedbackMsg({ type: 'success', text: msg });
+        notifyAction(msg);
       } else if (alreadyInAuth) {
-        setUserFeedbackMsg({
-          type: 'warning',
-          text: `Permissões de ${email} salvas! Este e-mail já possuía conta no Auth — use "Redefinir Senha" se o usuário precisar alterar a senha atual.`,
-        });
+        const msg = `Permissões de ${email} salvas! Este e-mail já possuía conta no Auth — use "Redefinir Senha" se o usuário precisar alterar a senha atual.`;
+        setUserFeedbackMsg({ type: 'warning', text: msg });
+        notifyAction(msg, 'info');
       } else {
-        setUserFeedbackMsg({
-          type: 'success',
-          text: `Permissões de ${displayName} (${email}) atualizadas com sucesso.`,
-        });
+        const msg = `Permissões de ${displayName} (${email}) atualizadas com sucesso.`;
+        setUserFeedbackMsg({ type: 'success', text: msg });
+        notifyAction(msg);
       }
 
       setShowUserModal(false);
@@ -545,6 +550,15 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
         ? !row.fullAccessEnabled
         : row.fullAccessEnabled;
 
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar esta permissão do usuário?',
+      detail:
+        field === 'active'
+          ? `${row.name}: ${nextActive ? 'Habilitar conta' : 'Desabilitar conta'}`
+          : `${row.name}: ${nextFull ? 'Ativar Acesso Total' : 'Remover Acesso Total'}`,
+    });
+    if (!confirmed) return;
+
     const invite: UserInvite = {
       id: emailToInviteId(row.email),
       email: normalizeEmail(row.email),
@@ -569,6 +583,11 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
       currentUser.email,
       currentUser.name,
     );
+    notifyAction(
+      field === 'active'
+        ? `Conta de ${row.name} ${nextActive ? 'habilitada' : 'desabilitada'}.`
+        : `Acesso Total de ${row.name} ${nextFull ? 'ativado' : 'removido'}.`,
+    );
   };
 
   const openStoreEditor = (store?: StoreUnit) => {
@@ -585,6 +604,11 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
 
   const handleSaveStore = async (e: React.FormEvent) => {
     e.preventDefault();
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar as alterações desta loja?',
+      detail: `${sName.trim()} (${sTag.trim().toUpperCase().slice(0, 8) || 'LOJ'})`,
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     const generatedId =
       editingStore?.id ||
@@ -620,6 +644,11 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
       storeId: store.id,
     });
     setShowStoreModal(false);
+    notifyAction(
+      editingStore
+        ? `Loja "${store.name}" atualizada com sucesso.`
+        : `Loja "${store.name}" criada com sucesso.`,
+    );
   };
 
   const [legacyConnectedEmails, setLegacyConnectedEmails] = useState<
@@ -675,6 +704,11 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
   };
 
   const handleSeedBaseline = async () => {
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo carregar os dados iniciais do catálogo na base?',
+      confirmLabel: 'Sim, carregar base',
+    });
+    if (!confirmed) return;
     setMigratingId('seed');
     setSeedingMsg(null);
     try {
@@ -682,9 +716,9 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
         currentUser.email,
         currentUser.name,
       );
-      setSeedingMsg(
-        `Catálogo carregado: ${counts.ingCount} insumos, ${counts.subCount} sub-receitas, ${counts.prodCount} produtos, ${counts.invoiceCount} notas e dados iniciais de operação.`,
-      );
+      const msg = `Catálogo carregado: ${counts.ingCount} insumos, ${counts.subCount} sub-receitas, ${counts.prodCount} produtos, ${counts.invoiceCount} notas e dados iniciais de operação.`;
+      setSeedingMsg(msg);
+      notifyAction(msg);
     } finally {
       setMigratingId(null);
     }
@@ -741,6 +775,13 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
     uid?: string;
     inviteId?: string;
   }) => {
+    const confirmed = await confirmAction({
+      variant: 'danger',
+      title: 'Excluir usuário',
+      message: `Você deseja mesmo excluir o usuário "${row.name}"?`,
+      detail: row.email,
+    });
+    if (!confirmed) return;
     setUserFeedbackMsg(null);
     try {
       if (row.inviteId) {
@@ -766,19 +807,24 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
         });
       }
       setConfirmDeleteUserEmail(null);
-      setUserFeedbackMsg({
-        type: 'success',
-        text: `Usuário "${row.email}" excluído com sucesso.`,
-      });
+      const delUserMsg = `Usuário "${row.email}" excluído com sucesso.`;
+      setUserFeedbackMsg({ type: 'success', text: delUserMsg });
+      notifyAction(delUserMsg);
     } catch (err) {
-      setUserFeedbackMsg({
-        type: 'warning',
-        text: getFirestoreErrorMessage(err),
-      });
+      const errMsg = getFirestoreErrorMessage(err);
+      setUserFeedbackMsg({ type: 'warning', text: errMsg });
+      notifyAction(errMsg, 'error');
     }
   };
 
   const handleDeleteStore = async (store: StoreUnit) => {
+    const confirmed = await confirmAction({
+      variant: 'danger',
+      title: 'Excluir loja',
+      message: `Você deseja mesmo excluir a loja "${store.name}"?`,
+      detail: store.id,
+    });
+    if (!confirmed) return;
     setStoreBusyId(store.id);
     setStoreFeedback(null);
     try {
@@ -793,15 +839,13 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
         storeId: store.id,
       });
       setConfirmDeleteStoreId(null);
-      setStoreFeedback({
-        type: 'success',
-        text: `Loja "${store.name}" (${store.id}) excluída.`,
-      });
+      const delStoreMsg = `Loja "${store.name}" (${store.id}) excluída.`;
+      setStoreFeedback({ type: 'success', text: delStoreMsg });
+      notifyAction(delStoreMsg);
     } catch (err) {
-      setStoreFeedback({
-        type: 'error',
-        text: getFirestoreErrorMessage(err),
-      });
+      const errMsg = getFirestoreErrorMessage(err);
+      setStoreFeedback({ type: 'error', text: errMsg });
+      notifyAction(errMsg, 'error');
     } finally {
       setStoreBusyId(null);
     }
@@ -809,6 +853,14 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
 
   const handleMergeStore = async (sourceStore: StoreUnit) => {
     if (!mergeTargetStoreId || mergeTargetStoreId === sourceStore.id) return;
+    const targetLabel =
+      stores.find((s) => s.id === mergeTargetStoreId)?.name || mergeTargetStoreId;
+    const confirmed = await confirmAction({
+      variant: 'danger',
+      title: 'Unificar lojas',
+      message: `Você deseja mesmo transferir os registros de "${sourceStore.name}" para "${targetLabel}" e excluir a duplicata?`,
+    });
+    if (!confirmed) return;
     setStoreBusyId(sourceStore.id);
     setStoreFeedback(null);
     try {
@@ -823,15 +875,13 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
         stores.find((s) => s.id === mergeTargetStoreId)?.name || mergeTargetStoreId;
       setMergingStoreId(null);
       setMergeTargetStoreId('');
-      setStoreFeedback({
-        type: 'success',
-        text: `Loja "${sourceStore.name}" unificada em "${targetName}" (${res.movedRecords} registros transferidos e duplicata removida).`,
-      });
+      const mergeMsg = `Loja "${sourceStore.name}" unificada em "${targetName}" (${res.movedRecords} registros transferidos e duplicata removida).`;
+      setStoreFeedback({ type: 'success', text: mergeMsg });
+      notifyAction(mergeMsg);
     } catch (err) {
-      setStoreFeedback({
-        type: 'error',
-        text: getFirestoreErrorMessage(err),
-      });
+      const errMsg = getFirestoreErrorMessage(err);
+      setStoreFeedback({ type: 'error', text: errMsg });
+      notifyAction(errMsg, 'error');
     } finally {
       setStoreBusyId(null);
     }
@@ -839,6 +889,12 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
 
   const handleConfirmBackupCommit = async () => {
     if (!backupPreview || selectedImportCols.size === 0) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo importar os registros deste backup?',
+      detail: `Arquivo: ${backupPreview.fileName}`,
+      confirmLabel: 'Sim, importar backup',
+    });
+    if (!confirmed) return;
     setMigratingId('commit_backup');
     setImportErrorMsg(null);
     try {
@@ -855,9 +911,9 @@ console.log('\\nExtracao concluida! Arraste os arquivos backup-*.json no Importa
       const summaryText = Object.entries(res.importedCounts)
         .map(([col, qty]) => `${col}: ${qty}`)
         .join(' · ');
-      setSeedingMsg(
-        `Importação concluída (${res.totalCommitted} registros gravados de "${backupPreview.fileName}")${summaryText ? ` — ${summaryText}` : ''}.`,
-      );
+      const importMsg = `Importação concluída (${res.totalCommitted} registros gravados de "${backupPreview.fileName}")${summaryText ? ` — ${summaryText}` : ''}.`;
+      setSeedingMsg(importMsg);
+      notifyAction(importMsg, res.errors.length > 0 ? 'info' : 'success');
       if (res.errors.length === 0) {
         setBackupPreview(null);
       }

@@ -41,6 +41,8 @@ import {
   normalizeIngredientKey,
   resolveProductAppliedMarkups,
 } from '../lib/cmvMath';
+import { notifyAction } from '../lib/actionToast';
+import { confirmAction } from '../lib/confirmAction';
 import { exportRowsToExcel, exportTableToPdf } from '../lib/exportService';
 import { deleteDocRecord, upsertBatchRecords, upsertDocRecord } from '../lib/unifiedStore';
 import type {
@@ -116,6 +118,27 @@ const slugCatId = (name: string) =>
     .replace(/^_|_$/g, '')
     .slice(0, 64);
 
+const sanitizeDecimalText = (raw: string): string => {
+  const cleaned = raw.replace(/[^\d.,]/g, '');
+  let seenSep = false;
+  let out = '';
+  for (const ch of cleaned) {
+    if (ch === ',' || ch === '.') {
+      if (seenSep) continue;
+      seenSep = true;
+    }
+    out += ch;
+  }
+  return out;
+};
+
+const parseDecimalInput = (raw: string): number => {
+  const normalized = raw.trim().replace(',', '.');
+  if (!normalized || normalized === '.') return 0;
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : 0;
+};
+
 const DEFAULT_ING_CATEGORIES = [
   'Proteínas',
   'Queijos',
@@ -182,11 +205,8 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     if (tab === 'pricing_delivery') setPricingPresetKey('delivery');
     else if (tab === 'pricing_store' || tab === 'pricing_express') setPricingPresetKey('store');
   }, [tab]);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-
-  const flashToast = (msg: string) => {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 3800);
+  const flashToast = (msg: string, variant: 'success' | 'error' | 'info' = 'success') => {
+    notifyAction(msg, variant);
   };
 
   const scopedStoreId =
@@ -595,6 +615,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     nextPrice: number,
   ) => {
     if (!canEdit || !Number.isFinite(nextPrice) || nextPrice < 0) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar o preço deste produto?',
+      detail: `${prod.name} · Canal ${channel}: ${formatBRL(nextPrice)}`,
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     let updated: ProductRecipeRecord;
     if (activeStoreFilter) {
@@ -651,11 +676,16 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     channel: 'store' | 'delivery',
   ) => {
     if (!canEdit) return;
-    const now = new Date().toISOString();
     const nextVal =
       channel === 'store'
         ? !prod.storeMarkupConfirmed
         : !prod.deliveryMarkupConfirmed;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar a confirmação de markup deste produto?',
+      detail: `${prod.name} · Canal ${channel === 'store' ? 'Loja' : 'Delivery'}: ${nextVal ? 'Confirmado' : 'Pendente'}`,
+    });
+    if (!confirmed) return;
+    const now = new Date().toISOString();
     const updated: ProductRecipeRecord = {
       ...prod,
       storeMarkupConfirmed:
@@ -684,6 +714,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     nextKey: MarkupCardKey | 'custom',
   ) => {
     if (!canEdit) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar a regra de markup deste produto?',
+      detail: `${prod.name} · Canal ${channel === 'store' ? 'Loja' : 'Delivery'} -> ${nextKey}`,
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     const updated: ProductRecipeRecord = {
       ...prod,
@@ -711,6 +746,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     targets: ProductRecipeRecord[],
   ) => {
     if (!canAdmin || targets.length === 0) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo aplicar esta regra de markup em lote?',
+      detail: `${targets.length} produto(s) no canal ${channel === 'store' ? 'Loja' : 'Delivery'} -> "${cmvSettings.cards[key].title}"`,
+    });
+    if (!confirmed) return;
     setBatchMarkupBusy(true);
     try {
       const now = new Date().toISOString();
@@ -745,6 +785,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   ) => {
     if (!canEdit) return;
     const clean = nextCategory.trim() || 'Sem Categoria';
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar a categoria deste produto?',
+      detail: `${prod.name} -> ${clean}`,
+    });
+    if (!confirmed) return;
     const updated: ProductRecipeRecord = {
       ...prod,
       category: clean,
@@ -901,6 +946,12 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const handleConfirmBulkImportProducts = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit || parsedBulkProductNames.newNames.length === 0) return;
+    const chosenCatPreview = bulkDefaultCat.trim() || 'Sem Categoria';
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo importar estes produtos para o cardápio?',
+      detail: `${parsedBulkProductNames.newNames.length} novo(s) produto(s) na categoria "${chosenCatPreview}"`,
+    });
+    if (!confirmed) return;
     setBulkBusy(true);
     try {
       const now = new Date().toISOString();
@@ -951,6 +1002,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const handleSavePromoCombo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingPromoProd || !canEdit) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar os descontos de promoção e combo?',
+      detail: editingPromoProd.name,
+    });
+    if (!confirmed) return;
     const promoPct = Math.max(0, Math.min(90, Number(promoPctInput.replace(',', '.')) || 0));
     const comboVal = Math.max(0, Number(comboValInput.replace(',', '.')) || 0);
     const updated: ProductRecipeRecord = {
@@ -1076,11 +1132,14 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         ) {
           anyChanged = true;
         }
-        return {
+        const nextItem: RecipeItemRecord = {
           ...item,
-          ingredientId: nextId,
           cost: nextCost,
         };
+        if (nextId !== undefined) {
+          nextItem.ingredientId = nextId;
+        }
+        return nextItem;
       });
       if (anyChanged) {
         changedProds.push({ ...p, items: nextItems, updatedAt: now });
@@ -1096,6 +1155,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const handleSaveIngredient = async (e: React.FormEvent) => {
     e.preventDefault();
     const enteredCostPerKg = Number(ingCostKg.replace(',', '.')) || 0;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar as alterações deste insumo?',
+      detail: `${ingName.trim()} · ${formatBRL(enteredCostPerKg)}/${ingUnit}${editingIng && !activeStoreFilter ? ' (recalcula fichas vinculadas)' : ''}`,
+    });
+    if (!confirmed) return;
     const lossFactor = (Number(ingLossPct.replace(',', '.')) || 0) / 100;
     const now = new Date().toISOString();
     const isStoreOverrideMode = Boolean(editingIng && activeStoreFilter);
@@ -1201,6 +1265,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     const pct = Number(reajustePct.replace(',', '.'));
     const targets = reajustePreview.filter((r) => r.selected);
     if (!Number.isFinite(pct) || pct === 0 || targets.length === 0) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo aplicar o reajuste em lote nos insumos?',
+      detail: `${targets.length} insumo(s) · Ajuste de ${pct > 0 ? '+' : ''}${pct}%`,
+    });
+    if (!confirmed) return;
     setReajusteBusy(true);
     try {
       const now = new Date().toISOString();
@@ -1279,6 +1348,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     if (!batchLinkIng || batchLinkIngSelectedIds.size === 0 || !canEdit) return;
     const w = Number(batchLinkIngWeight.replace(',', '.')) || 0;
     if (w <= 0) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo vincular este insumo às fichas selecionadas?',
+      detail: `${batchLinkIng.name} (${w}) em ${batchLinkIngSelectedIds.size} produto(s)`,
+    });
+    if (!confirmed) return;
     setBatchLinkIngBusy(true);
     try {
       const now = new Date().toISOString();
@@ -1366,6 +1440,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const [relinkSearch, setRelinkSearch] = useState('');
   const [addItemWeight, setAddItemWeight] = useState('50');
   const [addItemChannel, setAddItemChannel] = useState<'all' | 'loja' | 'delivery' | 'express'>('all');
+  const [itemWeightDrafts, setItemWeightDrafts] = useState<Record<number, string>>({});
 
   const [addPkgName, setAddPkgName] = useState('');
   const [addPkgCost, setAddPkgCost] = useState('');
@@ -1406,6 +1481,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setPPkgItems(
       prod?.packagingItems ? prod.packagingItems.map((pk) => ({ ...pk })) : [],
     );
+    setItemWeightDrafts({});
     setLinkingIdx(null);
     setRelinkSearch('');
     setAddItemSourceType('ingredient');
@@ -1526,8 +1602,14 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setRelinkSearch('');
   };
 
-  const handleUpdateRecipeItemWeight = (idx: number, rawVal: string, isFallback: boolean) => {
-    const nextWeight = Math.max(0, Number(rawVal.replace(',', '.')) || 0);
+  const handleUpdateRecipeItemWeight = (
+    idx: number,
+    rawVal: string,
+    isFallback: boolean,
+    commitZero = false,
+  ) => {
+    const nextWeight = Math.max(0, parseDecimalInput(rawVal));
+    if (isFallback && nextWeight === 0 && !commitZero) return;
     setPItems((prev) =>
       prev.map((it, i) => {
         if (i !== idx) return it;
@@ -1609,6 +1691,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar as alterações desta ficha técnica?',
+      detail: pName.trim() || 'Nova Ficha Técnica',
+    });
+    if (!confirmed) return;
     const storePriceNum = Number(pStorePrice.replace(',', '.')) || 0;
     const ifoodPriceNum = Number(pIfoodPrice.replace(',', '.')) || 0;
     const expressPriceNum = Number(pExpressPrice.replace(',', '.')) || storePriceNum;
@@ -1617,19 +1704,28 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     const now = new Date().toISOString();
 
     const syncedItems: RecipeItemRecord[] = draftProductSummary.resolvedItems.map(
-      ({ item, resolved }) => ({
-        ...item,
-        ingredientId:
+      ({ item, resolved }) => {
+        const nextIngId =
           (resolved.matchedType === 'ingredient' || resolved.matchedType === 'subrecipe') &&
           resolved.matchedId
             ? resolved.matchedId
-            : item.ingredientId,
-        productId:
+            : item.ingredientId;
+        const nextProdId =
           resolved.matchedType === 'product' && resolved.matchedId
             ? resolved.matchedId
-            : item.productId,
-        cost: resolved.totalCost,
-      }),
+            : item.productId;
+        const nextItem: RecipeItemRecord = {
+          ...item,
+          cost: resolved.totalCost,
+        };
+        if (nextIngId !== undefined) {
+          nextItem.ingredientId = nextIngId;
+        }
+        if (nextProdId !== undefined) {
+          nextItem.productId = nextProdId;
+        }
+        return nextItem;
+      },
     );
 
     let record: ProductRecipeRecord;
@@ -1716,6 +1812,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const [subAddIngSearch, setSubAddIngSearch] = useState('');
   const [subAddDropdownOpen, setSubAddDropdownOpen] = useState(false);
   const [subAddQty, setSubAddQty] = useState('100');
+  const [subQtyDrafts, setSubQtyDrafts] = useState<Record<number, string>>({});
 
   const [batchLinkSub, setBatchLinkSub] = useState<SubRecipeRecord | null>(null);
   const [batchLinkSearch, setBatchLinkSearch] = useState('');
@@ -1733,6 +1830,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setSubPerdaGrama(String(sub?.perdaGrama ?? 0));
     setSubRendimento(String(sub?.rendimento ?? 1000));
     setSubItems(sub?.items ? sub.items.map((it) => ({ ...it })) : []);
+    setSubQtyDrafts({});
     setSubAddIngId('');
     setSubAddIngSearch('');
     setSubAddDropdownOpen(false);
@@ -1881,6 +1979,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
   const handleSaveSubRecipe = async (e: React.FormEvent) => {
     e.preventDefault();
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar esta sub-receita e recalcular fichas?',
+      detail: subName.trim() || 'Nova Sub-Receita',
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     const bruto = Number(subPesoBruto.replace(',', '.')) || 0;
     const perdaG = Number(subPerdaGrama.replace(',', '.')) || 0;
@@ -1973,6 +2076,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     if (!batchLinkSub || batchLinkSelectedIds.size === 0) return;
     const w = Number(batchLinkWeight.replace(',', '.')) || 0;
     if (w <= 0) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo vincular esta sub-receita às fichas selecionadas?',
+      detail: `${batchLinkSub.name} (${w}${batchLinkSub.unit}) em ${batchLinkSelectedIds.size} ficha(s)`,
+    });
+    if (!confirmed) return;
     setBatchLinkBusy(true);
     try {
       const now = new Date().toISOString();
@@ -2039,6 +2147,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     e.preventDefault();
     const clean = catInputName.trim().slice(0, 80);
     if (!clean) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo criar esta nova categoria?',
+      detail: clean,
+    });
+    if (!confirmed) return;
     const maxOrder = cmvCategories
       .filter((c) => c.type === catType)
       .reduce((acc, c) => Math.max(acc, c.sortOrder ?? 0), 0);
@@ -2058,6 +2171,13 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     if (!canAdmin) return;
     const targetKey = catName.trim().toLowerCase();
     if (!targetKey || targetKey === 'sem categoria') return;
+    const confirmed = await confirmAction({
+      variant: 'danger',
+      title: 'Excluir categoria',
+      message: `Você deseja mesmo excluir a categoria "${catName}"?`,
+      detail: 'Os produtos vinculados serão movidos para "Sem Categoria".',
+    });
+    if (!confirmed) return;
     setCatDeleteBusy(true);
     try {
       const now = new Date().toISOString();
@@ -2171,6 +2291,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       setRenamingCatName(null);
       return;
     }
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo renomear esta categoria?',
+      detail: `"${oldName}" -> "${newName}"`,
+    });
+    if (!confirmed) return;
     setCatBusy(true);
     try {
       const now = new Date().toISOString();
@@ -2244,6 +2369,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
   const handleReplicateStorePrices = async () => {
     if (repTargets.length === 0 || !canAdmin) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo replicar os dados para as lojas selecionadas?',
+      detail: `Origem: ${repSourceId} -> ${repTargets.length} unidade(s)`,
+    });
+    if (!confirmed) return;
     setRepBusy(true);
     try {
       const now = new Date().toISOString();
@@ -2396,6 +2526,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       flashToast('Informe um multiplicador válido (ou soma de taxas inferior a 95%).');
       return;
     }
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar esta regra de markup?',
+      detail: `${draft.title} · Multiplicador ${formatMarkupX(draft.markupDivisor)}`,
+    });
+    if (!confirmed) return;
     setSavingCardKey(key);
     try {
       const now = new Date().toISOString();
@@ -2429,6 +2564,10 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
   const handleConfirmGlobalPackaging = async () => {
     if (!canEdit) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo alterar / salvar os parâmetros globais de embalagem e arredondamento?',
+    });
+    if (!confirmed) return;
     setSavingCardKey('global');
     try {
       const updated: CmvSettingsRecord = {
@@ -2498,6 +2637,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
   const handleConfirmApplyCatalogPrices = async () => {
     if (!applyModalChannel || !canAdmin || applyPreviewRows.length === 0) return;
+    const confirmed = await confirmAction({
+      message: 'Você deseja mesmo aplicar os preços sugeridos ao cardápio?',
+      detail: `${applyPreviewRows.length} produto(s) serão atualizados.`,
+    });
+    if (!confirmed) return;
     setApplyBusy(true);
     try {
       const now = new Date().toISOString();
@@ -2598,18 +2742,6 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {toastMsg && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200">
-          <span className="inline-flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
-            {toastMsg}
-          </span>
-          <button type="button" onClick={() => setToastMsg(null)}>
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
       {/* Crepelocks Precificação Top Context Bar */}
       {products.length === 0 && ingredients.length === 0 && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
@@ -3925,7 +4057,15 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                             {canAdmin && (
                               <button
                                 type="button"
-                                onClick={() => deleteDocRecord('ingredients', ing.id)}
+                                onClick={async () => {
+                                  const confirmed = await confirmAction({
+                                    variant: 'danger',
+                                    message: `Você deseja mesmo excluir o insumo "${ing.name}"?`,
+                                  });
+                                  if (!confirmed) return;
+                                  await deleteDocRecord('ingredients', ing.id);
+                                  flashToast(`Insumo "${ing.name}" excluído.`);
+                                }}
                                 className="text-xs text-red-600 hover:underline"
                               >
                                 Excluir
@@ -4093,7 +4233,15 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                             {canAdmin && (
                               <button
                                 type="button"
-                                onClick={() => deleteDocRecord('subrecipes', sub.id)}
+                                onClick={async () => {
+                                  const confirmed = await confirmAction({
+                                    variant: 'danger',
+                                    message: `Você deseja mesmo excluir a sub-receita "${sub.name}"?`,
+                                  });
+                                  if (!confirmed) return;
+                                  await deleteDocRecord('subrecipes', sub.id);
+                                  flashToast(`Sub-receita "${sub.name}" excluída.`);
+                                }}
                                 className="text-xs text-red-600 hover:underline"
                               >
                                 Excluir
@@ -4294,7 +4442,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                           </label>
                           <input
                             type="number"
-                            step="0.1"
+                            step="any"
                             disabled={!canEdit}
                             value={Number(card[field] || 0)}
                             onChange={(e) =>
@@ -4543,11 +4691,19 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                               <button
                                 type="button"
                                 disabled={catDeleteBusy}
-                                onClick={() =>
-                                  catType === 'product'
-                                    ? handleDeleteProductCategory(catName)
-                                    : storedDoc && deleteDocRecord('cmv_categories', storedDoc.id)
-                                }
+                                onClick={async () => {
+                                  if (catType === 'product') {
+                                    await handleDeleteProductCategory(catName);
+                                  } else if (storedDoc) {
+                                    const confirmed = await confirmAction({
+                                      variant: 'danger',
+                                      message: `Você deseja mesmo excluir a categoria "${catName}"?`,
+                                    });
+                                    if (!confirmed) return;
+                                    await deleteDocRecord('cmv_categories', storedDoc.id);
+                                    flashToast(`Categoria "${catName}" excluída.`);
+                                  }
+                                }}
                                 className="inline-flex items-center gap-1 text-red-600 hover:underline disabled:opacity-50"
                               >
                                 <Trash2 className="h-3 w-3" />
@@ -5014,7 +5170,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   <label className="text-slate-500">Percentual de Reajuste (%)</label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="any"
                     required
                     value={reajustePct}
                     onChange={(e) => setReajustePct(e.target.value)}
@@ -5370,11 +5526,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                     )}
                   </div>
                   <input
-                    type="number"
-                    step="0.1"
+                    type="text"
+                    inputMode="decimal"
                     placeholder="Qtd (g/ml/un)"
                     value={addItemWeight}
-                    onChange={(e) => setAddItemWeight(e.target.value)}
+                    onChange={(e) => setAddItemWeight(sanitizeDecimalText(e.target.value))}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
@@ -5518,18 +5674,39 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                           </select>
                           <div className="inline-flex items-center gap-1">
                             <input
-                              type="number"
-                              step="0.1"
-                              min="0"
+                              type="text"
+                              inputMode="decimal"
                               aria-label={`Peso de ${it.ingredientName}`}
-                              value={it.weight}
-                              onChange={(e) =>
+                              value={
+                                itemWeightDrafts[idx] !== undefined
+                                  ? itemWeightDrafts[idx]
+                                  : String(it.weight)
+                              }
+                              onChange={(e) => {
+                                const clean = sanitizeDecimalText(e.target.value);
+                                setItemWeightDrafts((prev) => ({ ...prev, [idx]: clean }));
                                 handleUpdateRecipeItemWeight(
                                   idx,
-                                  e.target.value,
+                                  clean,
                                   resolved.matchedType === 'fallback',
-                                )
-                              }
+                                );
+                              }}
+                              onBlur={() => {
+                                const draft = itemWeightDrafts[idx];
+                                if (draft !== undefined) {
+                                  handleUpdateRecipeItemWeight(
+                                    idx,
+                                    draft,
+                                    resolved.matchedType === 'fallback',
+                                    true,
+                                  );
+                                  setItemWeightDrafts((prev) => {
+                                    const next = { ...prev };
+                                    delete next[idx];
+                                    return next;
+                                  });
+                                }
+                              }}
                               className="w-20 rounded border border-[#E2E7E2] bg-white px-2 py-1 text-right font-mono text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
                             />
                             <span className="text-[11px] text-slate-500">{it.unit}</span>
@@ -5539,9 +5716,10 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                           </span>
                           <button
                             type="button"
-                            onClick={() =>
-                              setPItems((prev) => prev.filter((_, i) => i !== idx))
-                            }
+                            onClick={() => {
+                              setItemWeightDrafts({});
+                              setPItems((prev) => prev.filter((_, i) => i !== idx));
+                            }}
                             className="text-red-600"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -5634,8 +5812,15 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   <button
                     type="button"
                     onClick={async () => {
+                      const confirmed = await confirmAction({
+                        variant: 'danger',
+                        title: 'Excluir ficha técnica',
+                        message: `Você deseja mesmo excluir a ficha "${editingProd.name}"?`,
+                      });
+                      if (!confirmed) return;
                       await deleteDocRecord('products', editingProd.id);
                       setShowProdModal(false);
+                      flashToast(`Ficha "${editingProd.name}" excluída.`);
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50"
                   >
@@ -5713,7 +5898,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   <label className="text-xs text-slate-500">Peso Bruto ({subUnit})</label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="any"
                     value={subPesoBruto}
                     onChange={(e) => {
                       setSubPesoBruto(e.target.value);
@@ -5726,7 +5911,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   <label className="text-xs text-slate-500">Perda Cocção ({subUnit})</label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="any"
                     value={subPerdaGrama}
                     onChange={(e) => {
                       setSubPerdaGrama(e.target.value);
@@ -5739,7 +5924,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   <label className="text-xs text-slate-500">Rendimento Líquido</label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="any"
                     required
                     value={subRendimento}
                     onChange={(e) => setSubRendimento(e.target.value)}
@@ -5841,11 +6026,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                     )}
                   </div>
                   <input
-                    type="number"
-                    step="0.1"
+                    type="text"
+                    inputMode="decimal"
                     placeholder="Qtd"
                     value={subAddQty}
-                    onChange={(e) => setSubAddQty(e.target.value)}
+                    onChange={(e) => setSubAddQty(sanitizeDecimalText(e.target.value))}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
@@ -5877,18 +6062,32 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                         <div className="flex items-center gap-2 font-mono tabular-nums">
                           <div className="inline-flex items-center gap-1">
                             <input
-                              type="number"
-                              step="0.1"
-                              min="0"
+                              type="text"
+                              inputMode="decimal"
                               aria-label={`Quantidade de ${it.ingredientName}`}
-                              value={it.quantity}
+                              value={
+                                subQtyDrafts[idx] !== undefined
+                                  ? subQtyDrafts[idx]
+                                  : String(it.quantity)
+                              }
                               onChange={(e) => {
-                                const nextQty = Math.max(0, Number(e.target.value.replace(',', '.')) || 0);
+                                const clean = sanitizeDecimalText(e.target.value);
+                                setSubQtyDrafts((prev) => ({ ...prev, [idx]: clean }));
+                                const nextQty = Math.max(0, parseDecimalInput(clean));
                                 setSubItems((prev) =>
                                   prev.map((row, i) =>
                                     i === idx ? { ...row, quantity: nextQty } : row,
                                   ),
                                 );
+                              }}
+                              onBlur={() => {
+                                if (subQtyDrafts[idx] !== undefined) {
+                                  setSubQtyDrafts((prev) => {
+                                    const next = { ...prev };
+                                    delete next[idx];
+                                    return next;
+                                  });
+                                }
                               }}
                               className="w-20 rounded border border-[#E2E7E2] bg-white px-2 py-1 text-right font-mono text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
                             />
@@ -5899,9 +6098,10 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                           </span>
                           <button
                             type="button"
-                            onClick={() =>
-                              setSubItems((prev) => prev.filter((_, i) => i !== idx))
-                            }
+                            onClick={() => {
+                              setSubQtyDrafts({});
+                              setSubItems((prev) => prev.filter((_, i) => i !== idx));
+                            }}
                             className="text-red-600"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -5956,10 +6156,10 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 <div>
                   <label className="text-slate-500">Peso / Qtd Padrão ({batchLinkSub.unit})</label>
                   <input
-                    type="number"
-                    step="0.1"
+                    type="text"
+                    inputMode="decimal"
                     value={batchLinkWeight}
-                    onChange={(e) => setBatchLinkWeight(e.target.value)}
+                    onChange={(e) => setBatchLinkWeight(sanitizeDecimalText(e.target.value))}
                     className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 font-mono dark:border-[#223125] dark:bg-[#0B120D]"
                   />
                 </div>
@@ -6175,10 +6375,10 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 <div>
                   <label className="text-slate-500">Quantidade Padrão (g / ml / un)</label>
                   <input
-                    type="number"
-                    step="0.1"
+                    type="text"
+                    inputMode="decimal"
                     value={batchLinkIngWeight}
-                    onChange={(e) => setBatchLinkIngWeight(e.target.value)}
+                    onChange={(e) => setBatchLinkIngWeight(sanitizeDecimalText(e.target.value))}
                     className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 font-mono dark:border-[#223125] dark:bg-[#0B120D]"
                   />
                 </div>
@@ -6327,11 +6527,19 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                       <button
                         type="button"
                         disabled={catDeleteBusy}
-                        onClick={() =>
-                          catType === 'product'
-                            ? handleDeleteProductCategory(c.name)
-                            : deleteDocRecord('cmv_categories', c.id)
-                        }
+                        onClick={async () => {
+                          if (catType === 'product') {
+                            await handleDeleteProductCategory(c.name);
+                          } else {
+                            const confirmed = await confirmAction({
+                              variant: 'danger',
+                              message: `Você deseja mesmo excluir a categoria "${c.name}"?`,
+                            });
+                            if (!confirmed) return;
+                            await deleteDocRecord('cmv_categories', c.id);
+                            flashToast(`Categoria "${c.name}" removida.`);
+                          }
+                        }}
                         className="text-red-600 hover:underline disabled:opacity-50"
                       >
                         Remover

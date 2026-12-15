@@ -61,15 +61,31 @@ import {
   type UserProfile,
 } from '../types/unified';
 
-const cleanDoc = <T extends Record<string, unknown>>(obj: T): T => {
-  const res: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
+const cleanFirestoreValue = (value: unknown): unknown => {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => cleanFirestoreValue(item))
+      .filter((item) => item !== undefined);
+  }
+  if (value instanceof Date) return value;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== null && proto !== Object.prototype) return value;
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     if (v !== undefined) {
-      res[k] = v;
+      const sanitized = cleanFirestoreValue(v);
+      if (sanitized !== undefined) {
+        cleaned[k] = sanitized;
+      }
     }
   }
-  return res as T;
+  return cleaned;
 };
+
+const cleanDoc = <T extends Record<string, unknown>>(obj: T): T =>
+  cleanFirestoreValue(obj) as T;
 
 export async function syncOrBootstrapUserProfile(
   firebaseUser: User,

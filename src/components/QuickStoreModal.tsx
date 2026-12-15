@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Building2, CheckCircle2, Trash2, X } from 'lucide-react';
+import { notifyAction } from '../lib/actionToast';
+import { confirmAction } from '../lib/confirmAction';
 import { getFirestoreErrorMessage } from '../lib/firebase';
 import { DEFAULT_STORES_SEED } from '../lib/seedCatalogs';
 import { commitBatchDocs, deleteDocRecord, upsertDocRecord } from '../lib/unifiedStore';
@@ -159,6 +161,16 @@ export const QuickStoreModal: React.FC<QuickStoreModalProps> = ({
       updatedAt: now,
     };
 
+    const confirmed = await confirmAction({
+      title: isEditing ? 'Salvar alterações da loja' : 'Criar nova loja',
+      message: isEditing
+        ? `Você deseja mesmo alterar / salvar as alterações em "${cleanName}"?`
+        : `Você deseja mesmo cadastrar a loja "${cleanName}"?`,
+      detail: `Código ${cleanTag} · Meta CMV ${safeTarget}%`,
+      confirmLabel: isEditing ? 'Sim, salvar alterações' : 'Sim, criar loja',
+    });
+    if (!confirmed) return;
+
     setSaving(true);
     try {
       if (!hasPersistedStores) {
@@ -181,6 +193,11 @@ export const QuickStoreModal: React.FC<QuickStoreModalProps> = ({
       });
 
       onStoreSaved?.(payload);
+      notifyAction(
+        isEditing
+          ? `Loja "${payload.name}" atualizada com sucesso.`
+          : `Loja "${payload.name}" criada e sincronizada com sucesso.`,
+      );
       onClose();
     } catch (err) {
       setError(getFirestoreErrorMessage(err));
@@ -191,10 +208,17 @@ export const QuickStoreModal: React.FC<QuickStoreModalProps> = ({
 
   const handleDelete = async () => {
     if (!isEditing) return;
+    const targetName = stores.find((s) => s.id === selectedId)?.name || name || selectedId;
+    const confirmed = await confirmAction({
+      variant: 'danger',
+      title: 'Excluir loja',
+      message: `Você deseja mesmo excluir a loja "${targetName}"?`,
+      confirmLabel: 'Sim, excluir',
+    });
+    if (!confirmed) return;
     setError('');
     setSaving(true);
     try {
-      const targetName = stores.find((s) => s.id === selectedId)?.name || name || selectedId;
       await deleteDocRecord('stores', selectedId, {
         actorEmail: currentUser.email,
         actorName: currentUser.name,
@@ -206,6 +230,7 @@ export const QuickStoreModal: React.FC<QuickStoreModalProps> = ({
         storeId: selectedId,
       });
       setConfirmDelete(false);
+      notifyAction(`Loja "${targetName}" excluída com sucesso.`);
       onClose();
     } catch (err) {
       setError(getFirestoreErrorMessage(err));

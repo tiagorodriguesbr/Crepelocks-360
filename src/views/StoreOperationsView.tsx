@@ -37,6 +37,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { RESTAURANT_INVENTORY_SEED } from '../data/restaurantInventorySeed';
+import { notifyAction } from '../lib/actionToast';
+import { confirmAction } from '../lib/confirmAction';
 import { formatBRL, formatPct } from '../lib/cmvMath';
 import { exportRowsToExcel, exportTableToPdf } from '../lib/exportService';
 import {
@@ -250,28 +252,119 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
     [payments, opsStoreId],
   );
 
-  // ---------------- PARTNER SPLIT & OVERVIEW ----------------
-  const partnerNamesPool = useMemo(() => {
-    const names = new Set<string>();
+  // ---------------- PARTNER SPLIT & OVERVIEW (DEDUPLICATED) ----------------
+  const normalizePersonKey = (raw: string) =>
+    raw
+      .trim()
+      .replace(/\s+/g, ' ')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+
+  const isCompanyPayer = (raw?: string) => {
+    const k = normalizePersonKey(raw || '');
+    return !k || k === 'conta da loja' || k === 'empresa creps urca';
+  };
+
+  const partnerDirectory = useMemo(() => {
+    const scoreDisplay = (label: string, fromUser: boolean) =>
+      (fromUser ? 100 : 0) +
+      (/[À-ÿ]/.test(label) ? 10 : 0) +
+      label.trim().length * 0.01;
+
+    const entries = new Map<
+      string,
+      { label: string; score: number; aliases: Set<string> }
+    >();
+
+    const register = (rawName: string, fromUser: boolean) => {
+      const clean = rawName.trim().replace(/\s+/g, ' ');
+      if (!clean || isCompanyPayer(clean)) return;
+      const key = normalizePersonKey(clean);
+      const nextScore = scoreDisplay(clean, fromUser);
+      const existing = entries.get(key);
+      if (existing) {
+        existing.aliases.add(key);
+        if (nextScore > existing.score) {
+          existing.label = clean;
+          existing.score = nextScore;
+        }
+      } else {
+        entries.set(key, {
+          label: clean,
+          score: nextScore,
+          aliases: new Set([key]),
+        });
+      }
+    };
+
     users
       .filter((u) => u.active && u.role === 'socio')
-      .forEach((u) => names.add(u.name));
+      .forEach((u) => register(u.name, true));
+    if (currentUser.role === 'socio') {
+      register(currentUser.name, true);
+    }
     filteredPayments.forEach((p) => {
-      const payer = (p.payer || '').trim();
-      if (payer && payer !== 'Empresa Creps Urca' && payer !== 'Conta da Loja') {
-        names.add(payer);
+      if (p.payer && !isCompanyPayer(p.payer)) {
+        register(p.payer, false);
       }
     });
-    if (currentUser.role === 'socio') {
-      names.add(currentUser.name);
+
+    // Merge unique first-name aliases (e.g. "Letícia" vs "Leticia" vs unique "Letícia Silva")
+    const keys = Array.from(entries.keys());
+    const firstTokenGroups = new Map<string, string[]>();
+    for (const k of keys) {
+      const first = k.split(' ')[0];
+      if (!first) continue;
+      const arr = firstTokenGroups.get(first) || [];
+      arr.push(k);
+      firstTokenGroups.set(first, arr);
     }
-    return Array.from(names).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+
+    for (const [first, groupKeys] of firstTokenGroups.entries()) {
+      const hasSingleToken = groupKeys.includes(first);
+      const multiKeys = groupKeys.filter((k) => k !== first);
+      if (hasSingleToken && multiKeys.length === 1) {
+        const singleEntry = entries.get(first)!;
+        const multiEntry = entries.get(multiKeys[0])!;
+        if (multiEntry.score >= singleEntry.score) {
+          multiEntry.aliases.add(first);
+          singleEntry.aliases.forEach((a) => multiEntry.aliases.add(a));
+          entries.delete(first);
+        } else {
+          singleEntry.aliases.add(multiKeys[0]);
+          multiEntry.aliases.forEach((a) => singleEntry.aliases.add(a));
+          entries.delete(multiKeys[0]);
+        }
+      }
+    }
+
+    const aliasToLabel = new Map<string, string>();
+    const labels: string[] = [];
+    for (const entry of entries.values()) {
+      labels.push(entry.label);
+      entry.aliases.forEach((a) => aliasToLabel.set(a, entry.label));
+    }
+    labels.sort((a, b) => a.localeCompare(b, 'pt-BR'));
+
+    return { labels, aliasToLabel };
   }, [users, filteredPayments, currentUser]);
+
+  const partnerNamesPool = partnerDirectory.labels;
+
+  const resolvePayerLabel = (raw?: string): string => {
+    if (isCompanyPayer(raw)) return 'Conta da Loja';
+    const clean = (raw || '').trim().replace(/\s+/g, ' ');
+    const key = normalizePersonKey(clean);
+    return partnerDirectory.aliasToLabel.get(key) || clean;
+  };
 
   const [selectedPartners, setSelectedPartners] = useState<string[]>([]);
   useEffect(() => {
     setSelectedPartners((prev) => {
-      const valid = prev.filter((p) => partnerNamesPool.includes(p));
+      const valid = Array.from(
+        new Set(prev.filter((p) => partnerNamesPool.includes(p))),
+      );
       return valid.length > 0 ? valid : partnerNamesPool;
     });
   }, [partnerNamesPool]);
@@ -298,15 +391,13 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
     ).length;
 
     const companySpent = filteredPayments
-      .filter(
-        (p) => !p.payer || p.payer === 'Empresa Creps Urca' || p.payer === 'Conta da Loja',
-      )
+      .filter((p) => isCompanyPayer(p.payer))
       .reduce((s, p) => s + (p.amount || 0), 0);
 
     const partnerTotals = selectedPartners.map((name) => ({
       name,
       total: filteredPayments
-        .filter((p) => (p.payer || '').trim() === name)
+        .filter((p) => !isCompanyPayer(p.payer) && resolvePayerLabel(p.payer) === name)
         .reduce((s, p) => s + (p.amount || 0), 0),
     }));
 
@@ -419,6 +510,15 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
 
   const handleSaveTask = async (e: React.FormEvent) => {
     e.preventDefault();
+    const title = tTitle.trim();
+    const confirmed = await confirmAction({
+      title: editingTask ? 'Salvar alterações da tarefa' : 'Criar tarefa',
+      message: editingTask
+        ? `Você deseja mesmo alterar / salvar as alterações em "${title}"?`
+        : `Você deseja mesmo criar a tarefa "${title}"?`,
+      detail: `Prioridade: ${tPriority} · Status: ${tStatus}`,
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     const id =
       editingTask?.id ||
@@ -426,7 +526,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
     const payload: ChecklistTask = {
       id,
       storeId: tStoreId,
-      title: tTitle.trim(),
+      title,
       category: tCategory,
       status: tStatus,
       priority: tPriority,
@@ -448,6 +548,11 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
       storeId: tStoreId,
     });
     setShowTaskModal(false);
+    notifyAction(
+      editingTask
+        ? `Tarefa "${payload.title}" atualizada.`
+        : `Tarefa "${payload.title}" criada.`,
+    );
   };
 
   const handleToggleTaskStatus = async (task: ChecklistTask) => {
@@ -458,6 +563,18 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
         : task.status === 'em_andamento'
           ? 'concluida'
           : 'pendente';
+    const statusLabel =
+      next === 'concluida'
+        ? 'Concluída'
+        : next === 'em_andamento'
+          ? 'Em andamento'
+          : 'Pendente';
+    const confirmed = await confirmAction({
+      title: 'Alterar status da tarefa',
+      message: `Você deseja mesmo alterar "${task.title}" para "${statusLabel}"?`,
+      confirmLabel: 'Sim, alterar status',
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     await upsertDocRecord(
       'tasks',
@@ -478,6 +595,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
         storeId: task.storeId,
       },
     );
+    notifyAction(`Tarefa "${task.title}": ${statusLabel}.`);
   };
 
   const handleImportStarterChecklist = async () => {
@@ -497,6 +615,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
       details: `${starter.length} tarefas iniciais importadas`,
       storeId: opsStoreId,
     });
+    notifyAction(`${starter.length} tarefas iniciais carregadas no checklist.`);
   };
 
   // ---------------- PAYMENTS STATE & HANDLERS ----------------
@@ -523,11 +642,17 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
   const [pNotes, setPNotes] = useState('');
 
   const payerOptions = useMemo(() => {
-    const set = new Set<string>(['Conta da Loja', ...partnerNamesPool]);
-    filteredPayments.forEach((p) => {
-      if (p.payer?.trim()) set.add(p.payer.trim());
+    const byKey = new Map<string, string>();
+    byKey.set('conta da loja', 'Conta da Loja');
+    partnerNamesPool.forEach((name) => {
+      byKey.set(normalizePersonKey(name), name);
     });
-    return Array.from(set);
+    filteredPayments.forEach((p) => {
+      const resolved = resolvePayerLabel(p.payer);
+      const k = normalizePersonKey(resolved);
+      if (!byKey.has(k)) byKey.set(k, resolved);
+    });
+    return Array.from(byKey.values());
   }, [partnerNamesPool, filteredPayments]);
 
   const paymentMonths = useMemo(() => {
@@ -541,7 +666,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
   const visiblePayments = useMemo(() => {
     const q = pSearch.trim().toLowerCase();
     return filteredPayments
-      .filter((p) => pPayerFilter === 'all' || (p.payer || 'Conta da Loja') === pPayerFilter)
+      .filter((p) => pPayerFilter === 'all' || resolvePayerLabel(p.payer) === pPayerFilter)
       .filter((p) => pCatFilter === 'all' || p.category === pCatFilter)
       .filter((p) => pStatusFilter === 'all' || p.status === pStatusFilter)
       .filter((p) => pMonthFilter === 'all' || p.dueDate.startsWith(pMonthFilter))
@@ -562,7 +687,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
     setPDesc(pay?.description || '');
     setPSupplier(pay?.supplier || '');
     setPCategory(pay?.category || 'Operacional');
-    const resolvedPayer = pay?.payer || 'Conta da Loja';
+    const resolvedPayer = resolvePayerLabel(pay?.payer);
     if (payerOptions.includes(resolvedPayer)) {
       setPPayer(resolvedPayer);
       setPCustomPayer('');
@@ -582,12 +707,23 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
 
   const handleSavePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    const resolvedPayer = resolvePayerLabel(
+      pPayer === '__custom__' ? pCustomPayer.trim() || 'Conta da Loja' : pPayer,
+    );
+    const amountNum = Number(String(pAmount).replace(',', '.')) || 0;
+    const confirmed = await confirmAction({
+      title: editingPayment ? 'Salvar alterações do pagamento' : 'Lançar pagamento',
+      message: editingPayment
+        ? `Você deseja mesmo alterar / salvar as alterações em "${pDesc.trim()}"?`
+        : `Você deseja mesmo lançar o pagamento "${pDesc.trim()}"?`,
+      detail: `${formatBRL(amountNum)} · Pagador: ${resolvedPayer}`,
+    });
+    if (!confirmed) return;
+
     const now = new Date().toISOString();
     const id =
       editingPayment?.id ||
       `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const resolvedPayer =
-      pPayer === '__custom__' ? pCustomPayer.trim() || 'Conta da Loja' : pPayer;
 
     const payload: StorePayment = {
       id,
@@ -599,7 +735,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
       paymentMethod: pMethod,
       receiptRef: pReceiptRef.trim() || undefined,
       dueDate: pDueDate,
-      amount: Number(String(pAmount).replace(',', '.')) || 0,
+      amount: amountNum,
       status: pStatus,
       paidAt: pStatus === 'pago' ? pPaidAt || now.slice(0, 10) : undefined,
       notes: pNotes.trim() || undefined,
@@ -617,10 +753,22 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
       storeId: pStoreId,
     });
     setShowPayModal(false);
+    notifyAction(
+      editingPayment
+        ? `Pagamento "${payload.description}" atualizado (${formatBRL(payload.amount)}).`
+        : `Pagamento "${payload.description}" lançado (${formatBRL(payload.amount)}).`,
+    );
   };
 
   const handleMarkPaymentPaid = async (pay: StorePayment) => {
     if (!canEdit) return;
+    const confirmed = await confirmAction({
+      title: 'Confirmar baixa de pagamento',
+      message: `Você deseja mesmo marcar "${pay.description}" como pago?`,
+      detail: `Valor: ${formatBRL(pay.amount)} · Pagador: ${resolvePayerLabel(pay.payer)}`,
+      confirmLabel: 'Sim, baixar pagamento',
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     await upsertDocRecord(
       'payments',
@@ -641,6 +789,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
         storeId: pay.storeId,
       },
     );
+    notifyAction(`Pagamento "${pay.description}" baixado (${formatBRL(pay.amount)}).`);
   };
 
   // ---------------- INVENTORY WORKFLOW & BATCH EDITING ----------------
@@ -800,6 +949,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
       details: `${baseItems.length} itens carregados${prevItems.length > 0 ? ` (base herdada de ${prevM})` : ''}`,
       storeId: opsStoreId,
     });
+    notifyAction(`Inventário de ${targetMonth} iniciado (${baseItems.length} itens).`);
   };
 
   const handleCreateNewInventoryMonth = async (e: React.FormEvent) => {
@@ -835,12 +985,18 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
       }));
     if (updates.length > 0) {
       await upsertBatchRecords('inventory_items', updates);
+      notifyAction(`Saldo base sincronizado com ${prevM} (${updates.length} itens).`);
     }
   };
 
   const handleSaveBatchInventory = async () => {
     const ids = Object.keys(invDrafts);
     if (!canEdit || ids.length === 0) return;
+    const confirmed = await confirmAction({
+      title: 'Salvar alterações do inventário',
+      message: `Você deseja mesmo alterar / salvar as alterações em ${ids.length} item(ns) do inventário (${month})?`,
+    });
+    if (!confirmed) return;
     setSavingBatchInv(true);
     try {
       const now = new Date().toISOString();
@@ -870,6 +1026,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
           details: `${updates.length} itens atualizados em lote`,
           storeId: opsStoreId,
         });
+        notifyAction(`${updates.length} item(ns) do inventário salvos.`);
       }
       setInvDrafts({});
     } finally {
@@ -879,6 +1036,11 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
 
   const handleSavePeriodHeader = async () => {
     if (!canEdit) return;
+    const confirmed = await confirmAction({
+      title: 'Salvar período de inventário',
+      message: `Você deseja mesmo salvar as datas e validações do período ${month}?`,
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     const period: InventoryPeriodRecord = {
       ...(currentPeriod || getUrcaStarterInventoryPeriod(opsStoreId, month)),
@@ -895,12 +1057,38 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
       updatedAt: now,
     };
     await upsertDocRecord('inventory_periods', period);
+    notifyAction(`Datas e validação do período ${month} salvas.`);
   };
 
   const handleSubmitPeriodForValidation = async () => {
     if (!canEdit) return;
+    const confirmed = await confirmAction({
+      title: 'Enviar inventário para validação',
+      message: `Você deseja mesmo enviar o inventário de ${month} para aprovação?`,
+      confirmLabel: 'Sim, enviar para validação',
+    });
+    if (!confirmed) return;
     if (Object.keys(invDrafts).length > 0) {
-      await handleSaveBatchInventory();
+      const nowDraft = new Date().toISOString();
+      const byId = new Map(storeMonthInventory.map((i) => [i.id, i]));
+      const draftUpdates: InventoryItemRecord[] = [];
+      for (const id of Object.keys(invDrafts)) {
+        const existing = byId.get(id);
+        const d = invDrafts[id];
+        if (!existing || !d) continue;
+        draftUpdates.push({
+          ...existing,
+          systemStock: Number(d.systemStock.replace(',', '.')) || 0,
+          countedStock: Number(d.countedStock.replace(',', '.')) || 0,
+          unitCost: Number(d.unitCost.replace(',', '.')) || 0,
+          notes: d.notes.trim() || undefined,
+          updatedAt: nowDraft,
+        });
+      }
+      if (draftUpdates.length > 0) {
+        await upsertBatchRecords('inventory_items', draftUpdates);
+      }
+      setInvDrafts({});
     }
     const now = new Date().toISOString();
     const period: InventoryPeriodRecord = {
@@ -931,10 +1119,21 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
         storeId: opsStoreId,
       });
     }
+    notifyAction(`Inventário de ${month} enviado para validação.`);
   };
 
   const handleReviewPeriod = async (decision: 'aprovado' | 'recusado') => {
     if (!canAdmin) return;
+    const confirmed = await confirmAction({
+      variant: decision === 'recusado' ? 'danger' : 'primary',
+      title: decision === 'aprovado' ? 'Aprovar inventário' : 'Devolver inventário',
+      message:
+        decision === 'aprovado'
+          ? `Você deseja mesmo aprovar e fechar o inventário de ${month}?`
+          : `Você deseja mesmo devolver o inventário de ${month} para revisão?`,
+      confirmLabel: decision === 'aprovado' ? 'Sim, aprovar inventário' : 'Sim, devolver',
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     const period: InventoryPeriodRecord = {
       ...(currentPeriod || getUrcaStarterInventoryPeriod(opsStoreId, month)),
@@ -972,10 +1171,22 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
     }
     setShowRejectModal(false);
     setRejectReason('');
+    notifyAction(
+      decision === 'aprovado'
+        ? `Inventário de ${month} aprovado e fechado.`
+        : `Inventário de ${month} devolvido para revisão.`,
+      decision === 'aprovado' ? 'success' : 'info',
+    );
   };
 
   const handleCreateInventoryItem = async (e: React.FormEvent) => {
     e.preventDefault();
+    const createdName = iName.trim();
+    const confirmed = await confirmAction({
+      title: 'Adicionar item ao inventário',
+      message: `Você deseja mesmo adicionar "${createdName}" ao inventário de ${month}?`,
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     const id = `inv_${opsStoreId}_${month}_${Date.now()}`;
     await upsertDocRecord(
@@ -984,7 +1195,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
         id,
         storeId: opsStoreId,
         periodId: `${opsStoreId}_${month}`,
-        name: iName.trim(),
+        name: createdName,
         category: iCategory,
         unit: iUnit,
         systemStock: Number(iSysStock) || 0,
@@ -1003,7 +1214,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
         module: 'store_ops',
         action: 'ITEM_INVENTARIO_CRIADO',
         entityType: 'Inventário',
-        entityName: iName.trim(),
+        entityName: createdName,
         details: `Mês: ${month}`,
         storeId: opsStoreId,
       },
@@ -1011,12 +1222,18 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
     setShowInvModal(false);
     setIName('');
     setINotes('');
+    notifyAction(`Item "${createdName}" adicionado ao inventário.`);
   };
 
   const handleCreateInventoryCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = newCatName.trim();
     if (!clean) return;
+    const confirmed = await confirmAction({
+      title: 'Criar categoria de inventário',
+      message: `Você deseja mesmo criar a categoria "${clean}"?`,
+    });
+    if (!confirmed) return;
     const id = `cat_inv_${clean.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now().toString(36)}`;
     await upsertDocRecord('cmv_categories', {
       id,
@@ -1027,6 +1244,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
     });
     setNewCatName('');
     setShowNewCatModal(false);
+    notifyAction(`Categoria "${clean}" criada.`);
   };
 
   // ---------------- STOCK VALUATION (Compra de Estoque) ----------------
@@ -1066,6 +1284,11 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
 
   const handleSaveValuationHeader = async () => {
     if (!canEdit || storeValuations.length === 0) return;
+    const confirmed = await confirmAction({
+      title: 'Salvar cabeçalho',
+      message: 'Você deseja mesmo alterar / salvar o cabeçalho da compra de estoque?',
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     const updates = storeValuations.map((v) => ({
       ...v,
@@ -1083,6 +1306,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
       details: `Data ref: ${valRefDate} · ${updates.length} itens`,
       storeId: opsStoreId,
     });
+    notifyAction('Cabeçalho da compra de estoque salvo.');
   };
 
   const filteredValuations = useMemo(() => {
@@ -1127,6 +1351,11 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
     const existingNames = new Set(storeValuations.map((v) => v.name.trim().toLowerCase()));
     const missing = starter.filter((s) => !existingNames.has(s.name.trim().toLowerCase()));
     if (missing.length === 0) return;
+    const confirmed = await confirmAction({
+      title: 'Carregar ingredientes do restaurante',
+      message: `Você deseja mesmo carregar ${missing.length} ingrediente(s) na compra de estoque?`,
+    });
+    if (!confirmed) return;
     await upsertBatchRecords('stock_valuations', missing, {
       actorEmail: currentUser.email,
       actorName: currentUser.name,
@@ -1137,11 +1366,17 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
       details: `${missing.length} itens carregados na planilha de compra`,
       storeId: opsStoreId,
     });
+    notifyAction(`${missing.length} itens carregados na compra de estoque.`);
   };
 
   const handleSaveBatchValuation = async () => {
     const ids = Object.keys(valDrafts);
     if (!canEdit || ids.length === 0) return;
+    const confirmed = await confirmAction({
+      title: 'Salvar alterações da compra de estoque',
+      message: `Você deseja mesmo alterar / salvar as alterações em ${ids.length} item(ns)?`,
+    });
+    if (!confirmed) return;
     setSavingBatchVal(true);
     try {
       const now = new Date().toISOString();
@@ -1170,6 +1405,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
           details: `${updates.length} itens valorados · Total: ${formatBRL(valGrandTotal)}`,
           storeId: opsStoreId,
         });
+        notifyAction(`${updates.length} item(ns) da compra de estoque salvos.`);
       }
       setValDrafts({});
     } finally {
@@ -1179,6 +1415,12 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
 
   const handleCreateValuationItem = async (e: React.FormEvent) => {
     e.preventDefault();
+    const createdValName = vName.trim();
+    const confirmed = await confirmAction({
+      title: 'Adicionar item à compra de estoque',
+      message: `Você deseja mesmo salvar "${createdValName}" na compra de estoque?`,
+    });
+    if (!confirmed) return;
     const now = new Date().toISOString();
     const id = `val_${opsStoreId}_${Date.now()}`;
     await upsertDocRecord(
@@ -1187,7 +1429,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
         id,
         storeId: opsStoreId,
         referenceDate: now.slice(0, 10),
-        name: vName.trim(),
+        name: createdValName,
         category: vCat,
         unit: vUnit,
         unitCost: Number(vCost) || 0,
@@ -1201,13 +1443,14 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
         module: 'store_ops',
         action: 'ITEM_VALORACAO_CRIADO',
         entityType: 'Valoração',
-        entityName: vName.trim(),
+        entityName: createdValName,
         details: `${formatBRL(Number(vCost) || 0)} x ${vQty} ${vUnit}`,
         storeId: opsStoreId,
       },
     );
     setShowValModal(false);
     setVName('');
+    notifyAction(`Item "${createdValName}" adicionado à compra de estoque.`);
   };
 
   const isPeriodLocked = currentPeriod?.status === 'aprovado';
@@ -1786,7 +2029,16 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
                               {canAdmin && (
                                 <button
                                   type="button"
-                                  onClick={() => deleteDocRecord('tasks', t.id)}
+                                  onClick={async () => {
+                                    const ok = await confirmAction({
+                                      variant: 'danger',
+                                      title: 'Excluir tarefa',
+                                      message: `Você deseja mesmo excluir a tarefa "${t.title}"?`,
+                                    });
+                                    if (!ok) return;
+                                    await deleteDocRecord('tasks', t.id);
+                                    notifyAction(`Tarefa "${t.title}" excluída.`);
+                                  }}
                                   className="rounded p-1.5 text-red-600 hover:bg-red-50 dark:text-red-400"
                                 >
                                   <Trash2 className="h-4 w-4" />
@@ -1929,7 +2181,7 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
                       </td>
                       <td className="px-4 py-3 text-xs">
                         <p className="font-medium text-slate-800 dark:text-slate-200">
-                          {p.payer || 'Conta da Loja'}
+                          {resolvePayerLabel(p.payer)}
                         </p>
                         <p className="text-slate-500">{p.paymentMethod || 'PIX'}</p>
                       </td>
@@ -1977,7 +2229,16 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
                           {canAdmin && (
                             <button
                               type="button"
-                              onClick={() => deleteDocRecord('payments', p.id)}
+                              onClick={async () => {
+                                const ok = await confirmAction({
+                                  variant: 'danger',
+                                  title: 'Excluir pagamento',
+                                  message: `Você deseja mesmo excluir o pagamento "${p.description}"?`,
+                                });
+                                if (!ok) return;
+                                await deleteDocRecord('payments', p.id);
+                                notifyAction(`Pagamento "${p.description}" excluído.`);
+                              }}
                               className="text-xs text-red-600 hover:underline"
                             >
                               Excluir
@@ -2427,7 +2688,16 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
                             <td className="px-4 py-2.5 text-right">
                               <button
                                 type="button"
-                                onClick={() => deleteDocRecord('inventory_items', item.id)}
+                                onClick={async () => {
+                                  const ok = await confirmAction({
+                                    variant: 'danger',
+                                    title: 'Excluir item do inventário',
+                                    message: `Você deseja mesmo excluir "${item.name}" do inventário?`,
+                                  });
+                                  if (!ok) return;
+                                  await deleteDocRecord('inventory_items', item.id);
+                                  notifyAction(`Item "${item.name}" excluído do inventário.`);
+                                }}
                                 className="rounded p-1 text-red-600 hover:bg-red-50 dark:text-red-400"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -2694,7 +2964,16 @@ export const StoreOperationsView: React.FC<StoreOperationsViewProps> = ({
                             <td className="px-4 py-2.5 text-right">
                               <button
                                 type="button"
-                                onClick={() => deleteDocRecord('stock_valuations', v.id)}
+                                onClick={async () => {
+                                  const ok = await confirmAction({
+                                    variant: 'danger',
+                                    title: 'Excluir item',
+                                    message: `Você deseja mesmo excluir "${v.name}" da compra de estoque?`,
+                                  });
+                                  if (!ok) return;
+                                  await deleteDocRecord('stock_valuations', v.id);
+                                  notifyAction(`Item "${v.name}" excluído da compra de estoque.`);
+                                }}
                                 className="rounded p-1 text-red-600 hover:bg-red-50 dark:text-red-400"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />

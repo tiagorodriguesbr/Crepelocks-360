@@ -29,6 +29,9 @@ import {
   X,
 } from 'lucide-react';
 import { MONTHS_12 } from '../data/quotesSeedData';
+import { REVENUE_ENTRY_SEEDS } from '../data/revenueSeedData';
+import { notifyAction } from '../lib/actionToast';
+import { confirmAction } from '../lib/confirmAction';
 import { formatBRL, formatPct, normalizeIngredientKey } from '../lib/cmvMath';
 import { exportRowsToExcel, exportTableToPdf } from '../lib/exportService';
 import { getFirestoreErrorMessage } from '../lib/firebase';
@@ -91,6 +94,42 @@ function getBaseUnitCost(purchaseCost: number, unit: string): number {
   return purchaseCost;
 }
 
+function parsePtBrMoney(raw: unknown): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  let s = String(raw ?? '').trim().replace(/[R$\s%]/gi, '');
+  if (!s) return 0;
+  const hasComma = s.includes(',');
+  const hasDot = s.includes('.');
+  if (hasComma && hasDot) {
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+      s = s.replace(/\./g, '').replace(',', '.');
+    } else {
+      s = s.replace(/,/g, '');
+    }
+  } else if (hasComma) {
+    s = s.replace(/\./g, '').replace(',', '.');
+  } else if (hasDot) {
+    if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) {
+      s = s.replace(/\./g, '');
+    }
+  }
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+function parsePtBrInt(raw: unknown): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : 0;
+  let s = String(raw ?? '').trim().replace(/\s+/g, '');
+  if (!s) return 0;
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(s) || /^-?\d{1,3}(,\d{3})+$/.test(s)) {
+    s = s.replace(/[.,]/g, '');
+  } else {
+    s = s.replace(',', '.');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+}
+
 export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   stores,
   selectedStoreId,
@@ -128,6 +167,84 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     Record<string, { storeSales: string; ifoodSales: string; storeOrders: string; ifoodOrders: string }>
   >({});
 
+  const [baseEditStoreFilter, setBaseEditStoreFilter] = useState<string>('all');
+
+  const canonicalStoreIdMap = useMemo(() => {
+    const map = new Map<string, string>();
+    const normalizeStoreToken = (raw: string) =>
+      raw
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '');
+
+    for (const s of stores) {
+      map.set(s.id.toLowerCase(), s.id);
+      map.set(`rev_${s.id.toLowerCase()}`, s.id);
+      map.set(s.id.replace(/^rev_/i, '').toLowerCase(), s.id);
+      const nameTok = normalizeStoreToken(s.name);
+      if (nameTok) map.set(nameTok, s.id);
+      const shortNameTok = normalizeStoreToken(s.name.replace(/^loja\s+/i, ''));
+      if (shortNameTok) map.set(shortNameTok, s.id);
+      if (s.tag) {
+        const tagTok = normalizeStoreToken(s.tag);
+        if (tagTok) map.set(tagTok, s.id);
+      }
+    }
+    return { map, normalizeStoreToken };
+  }, [stores]);
+
+  const resolveCanonicalStoreId = (rawStoreId: string): string => {
+    const raw = (rawStoreId || '').trim();
+    if (!raw) return raw;
+    const direct = canonicalStoreIdMap.map.get(raw.toLowerCase());
+    if (direct) return direct;
+    const noPrefix = canonicalStoreIdMap.map.get(raw.replace(/^rev_/i, '').toLowerCase());
+    if (noPrefix) return noPrefix;
+    const tok = canonicalStoreIdMap.normalizeStoreToken(raw.replace(/^loja[\s_-]*/i, ''));
+    return canonicalStoreIdMap.map.get(tok) || raw;
+  };
+
+  const normalizedMonthlySales = useMemo(() => {
+    const byKey = new Map<string, MonthlySalesRecord>();
+    for (const rec of monthlySales) {
+      const storeId = resolveCanonicalStoreId(rec.storeId);
+      const month = (rec.month || '').trim();
+      if (!storeId || !month) continue;
+      const storeSales = parsePtBrMoney(rec.storeSales);
+      const ifoodSales = parsePtBrMoney(rec.ifoodSales);
+      const storeOrders = parsePtBrInt(rec.storeOrders);
+      const ifoodOrders = parsePtBrInt(rec.ifoodOrders);
+      const normalized: MonthlySalesRecord = {
+        ...rec,
+        storeId,
+        month,
+        storeSales,
+        ifoodSales,
+        storeOrders,
+        ifoodOrders,
+      };
+      const key = `${storeId}::${month}`;
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, normalized);
+        continue;
+      }
+      const curTotal = storeSales + ifoodSales;
+      const prevTotal = (existing.storeSales || 0) + (existing.ifoodSales || 0);
+      const curUpdated = normalized.updatedAt || '';
+      const prevUpdated = existing.updatedAt || '';
+      const shouldReplace =
+        (curTotal > 0 && prevTotal === 0) ||
+        (curUpdated > prevUpdated && (curTotal > 0 || prevTotal === 0));
+      if (shouldReplace) {
+        byKey.set(key, normalized);
+      }
+    }
+    return Array.from(byKey.values());
+  }, [monthlySales, canonicalStoreIdMap]);
+
   // Quick Inline Revenue Launch Bar
   const [quickStoreId, setQuickStoreId] = useState<string>(
     selectedStoreId === 'all' ? stores[0]?.id || 'urca' : selectedStoreId,
@@ -147,14 +264,14 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   }, [selectedStoreId, stores, quickStoreId]);
 
   useEffect(() => {
-    const existing = monthlySales.find(
+    const existing = normalizedMonthlySales.find(
       (m) => m.storeId === quickStoreId && m.month === quickMonth,
     );
-    setQuickStoreSales(existing ? String(existing.storeSales || 0) : '');
-    setQuickIfoodSales(existing ? String(existing.ifoodSales || 0) : '');
+    setQuickStoreSales(existing ? String(existing.storeSales || 0).replace('.', ',') : '');
+    setQuickIfoodSales(existing ? String(existing.ifoodSales || 0).replace('.', ',') : '');
     setQuickStoreOrders(existing ? String(existing.storeOrders || 0) : '');
     setQuickIfoodOrders(existing ? String(existing.ifoodOrders || 0) : '');
-  }, [quickStoreId, quickMonth, monthlySales]);
+  }, [quickStoreId, quickMonth, normalizedMonthlySales]);
 
   // Sales Editor Modal
   const [showSalesModal, setShowSalesModal] = useState(false);
@@ -167,7 +284,9 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   const [formStoreOrders, setFormStoreOrders] = useState<string>('');
   const [formIfoodOrders, setFormIfoodOrders] = useState<string>('');
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const setFeedback = (msg: string | null) => {
+    if (msg) notifyAction(msg);
+  };
   const revFileRef = useRef<HTMLInputElement>(null);
   const quotesFileRef = useRef<HTMLInputElement>(null);
 
@@ -203,19 +322,24 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     subTab === 'unit_performance' ? activeUnitPerfStoreId || 'all' : selectedStoreId;
 
   const visibleStores = useMemo(() => {
+    const isExplicitSingleStore =
+      effectiveStoreScopeId !== 'all' &&
+      stores.some((s) => s.id === effectiveStoreScopeId);
     return stores
       .filter((s) => effectiveStoreScopeId === 'all' || s.id === effectiveStoreScopeId)
-      .filter((s) => s.revenueIncluded !== false)
-      .filter((s) => classFilter === 'all' || s.type === classFilter)
-      .filter((s) =>
-        statusFilter === 'all'
-          ? true
-          : statusFilter === 'active'
-            ? s.active
-            : !s.active,
-      )
-      .filter((s) =>
-        selectedPillStoreIds.length === 0 || selectedPillStoreIds.includes(s.id),
+      .filter((s) => isExplicitSingleStore || s.revenueIncluded !== false)
+      .filter((s) => isExplicitSingleStore || classFilter === 'all' || s.type === classFilter)
+      .filter((s) => {
+        if (isExplicitSingleStore) return true;
+        if (statusFilter === 'active') return s.active;
+        if (statusFilter === 'inactive') return !s.active;
+        return true;
+      })
+      .filter(
+        (s) =>
+          isExplicitSingleStore ||
+          selectedPillStoreIds.length === 0 ||
+          selectedPillStoreIds.includes(s.id),
       );
   }, [stores, effectiveStoreScopeId, classFilter, statusFilter, selectedPillStoreIds]);
 
@@ -226,15 +350,15 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
 
   const availableYears = useMemo(() => {
     const years = new Set<number>();
-    monthlySales.forEach((m) => {
+    normalizedMonthlySales.forEach((m) => {
       const y = Number(m.month.slice(0, 4));
       if (y > 2000) years.add(y);
     });
     return Array.from(years).sort((a, b) => a - b);
-  }, [monthlySales]);
+  }, [normalizedMonthlySales]);
 
   const filteredSales = useMemo(() => {
-    return monthlySales.filter((m) => {
+    return normalizedMonthlySales.filter((m) => {
       if (!visibleStoreIds.has(m.storeId)) return false;
       const y = Number(m.month.slice(0, 4));
       const mo = Number(m.month.slice(5, 7));
@@ -242,7 +366,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
       if (selectedMonths.length > 0 && !selectedMonths.includes(mo)) return false;
       return true;
     });
-  }, [monthlySales, visibleStoreIds, selectedYears, selectedMonths]);
+  }, [normalizedMonthlySales, visibleStoreIds, selectedYears, selectedMonths]);
 
   const revKpis = useMemo(() => {
     let storeRev = 0;
@@ -330,27 +454,58 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     return [...monthlySeries].sort((a, b) => b.total - a.total)[0];
   }, [monthlySeries]);
 
-  // Year-over-Year comparison chart (Month 1..12 across years)
+  // Year-over-Year comparison chart (Month 1..12 across years, respecting active filters)
+  const yoyYearsToDisplay = useMemo(
+    () =>
+      selectedYears.length > 0
+        ? availableYears.filter((y) => selectedYears.includes(y))
+        : availableYears,
+    [availableYears, selectedYears],
+  );
+
   const yoyChartData = useMemo(() => {
-    const rows = MONTH_NAMES.map((label, idx) => {
-      const mNum = idx + 1;
+    const monthNums =
+      selectedMonths.length > 0
+        ? [...selectedMonths].sort((a, b) => a - b)
+        : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    return monthNums.map((mNum) => {
+      const label = MONTH_NAMES[mNum - 1] || String(mNum);
       const obj: Record<string, string | number> = { label };
-      for (const y of availableYears) {
+      for (const y of yoyYearsToDisplay) {
         const ym = `${y}-${String(mNum).padStart(2, '0')}`;
-        const matching = monthlySales.filter(
+        const matching = normalizedMonthlySales.filter(
           (s) => s.month === ym && visibleStoreIds.has(s.storeId),
         );
-        const val = matching.reduce((acc, s) => {
+        const rev = matching.reduce((acc, s) => {
           if (channelFilter === 'loja') return acc + (s.storeSales || 0);
           if (channelFilter === 'ifood') return acc + (s.ifoodSales || 0);
           return acc + (s.storeSales || 0) + (s.ifoodSales || 0);
         }, 0);
+        const ord = matching.reduce((acc, s) => {
+          if (channelFilter === 'loja') return acc + (s.storeOrders || 0);
+          if (channelFilter === 'ifood') return acc + (s.ifoodOrders || 0);
+          return acc + (s.storeOrders || 0) + (s.ifoodOrders || 0);
+        }, 0);
+        const val =
+          revMetric === 'revenue'
+            ? rev
+            : revMetric === 'orders'
+              ? ord
+              : ord > 0
+                ? rev / ord
+                : 0;
         if (val > 0) obj[String(y)] = Number(val.toFixed(2));
       }
       return obj;
     });
-    return rows;
-  }, [monthlySales, availableYears, visibleStoreIds, channelFilter]);
+  }, [
+    normalizedMonthlySales,
+    yoyYearsToDisplay,
+    selectedMonths,
+    visibleStoreIds,
+    channelFilter,
+    revMetric,
+  ]);
 
   const storeBreakdown = useMemo(() => {
     const totalNetworkRev = revKpis.activeRev;
@@ -616,7 +771,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
               : ord > 0
                 ? Number((rev / ord).toFixed(2))
                 : 0;
-        row[st.tag || st.name] = Number(val.toFixed(2));
+        row[st.id] = Number(val.toFixed(2));
       });
       return row;
     });
@@ -668,35 +823,104 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   }, [quoteMatrixRows, costChartCat, costChartDropdownSearch]);
 
   // ==================== HANDLERS ====================
+  const ensureSavedRecordVisible = async (targetStoreId: string, ym: string) => {
+    const y = Number(ym.slice(0, 4));
+    const mo = Number(ym.slice(5, 7));
+    if (y > 2000 && selectedYears.length > 0 && !selectedYears.includes(y)) {
+      setSelectedYears((prev) => [...prev, y]);
+    }
+    if (mo >= 1 && mo <= 12 && selectedMonths.length > 0 && !selectedMonths.includes(mo)) {
+      setSelectedMonths((prev) => [...prev, mo]);
+    }
+    if (selectedPillStoreIds.length > 0 && !selectedPillStoreIds.includes(targetStoreId)) {
+      setSelectedPillStoreIds((prev) => [...prev, targetStoreId]);
+    }
+    const targetStore = stores.find((s) => s.id === targetStoreId);
+    if (targetStore) {
+      if (classFilter !== 'all' && targetStore.type !== classFilter) {
+        setClassFilter('all');
+      }
+      if (
+        (statusFilter === 'active' && !targetStore.active) ||
+        (statusFilter === 'inactive' && targetStore.active)
+      ) {
+        setStatusFilter('all');
+      }
+      if (targetStore.revenueIncluded === false) {
+        await upsertDocRecord(
+          'stores',
+          {
+            ...targetStore,
+            revenueIncluded: true,
+            updatedAt: new Date().toISOString(),
+          },
+          {
+            actorEmail: currentUser.email,
+            actorName: currentUser.name,
+            module: 'executive',
+            action: 'LOJA_CONFIG_FATURAMENTO',
+            entityType: 'Loja',
+            entityName: targetStore.name,
+            details: 'Habilitada automaticamente no faturamento após lançamento mensal',
+            storeId: targetStore.id,
+          },
+        );
+      }
+    }
+  };
+
   const openEditor = (storeId?: string, month?: string) => {
-    const sid = storeId || (selectedStoreId === 'all' ? stores[0]?.id || 'urca' : selectedStoreId);
+    const rawSid =
+      storeId || (selectedStoreId === 'all' ? stores[0]?.id || 'urca' : selectedStoreId);
+    const sid = resolveCanonicalStoreId(rawSid);
     const mo = month || new Date().toISOString().slice(0, 7);
-    const existing = monthlySales.find((m) => m.storeId === sid && m.month === mo);
+    const existing = normalizedMonthlySales.find((m) => m.storeId === sid && m.month === mo);
     setFormStoreId(sid);
     setFormMonth(mo);
-    setFormStoreSales(existing ? String(existing.storeSales) : '');
-    setFormIfoodSales(existing ? String(existing.ifoodSales) : '');
+    setFormStoreSales(existing ? String(existing.storeSales).replace('.', ',') : '');
+    setFormIfoodSales(existing ? String(existing.ifoodSales).replace('.', ',') : '');
     setFormStoreOrders(existing ? String(existing.storeOrders || 0) : '');
     setFormIfoodOrders(existing ? String(existing.ifoodOrders || 0) : '');
     setShowSalesModal(true);
   };
 
+  const cleanupDuplicateMonthDocs = async (canonicalStoreId: string, ym: string, canonicalDocId: string) => {
+    const staleDocs = monthlySales.filter(
+      (m) =>
+        m.id !== canonicalDocId &&
+        m.month === ym &&
+        resolveCanonicalStoreId(m.storeId) === canonicalStoreId,
+    );
+    for (const stale of staleDocs) {
+      await deleteDocRecord('monthly_sales', stale.id).catch(() => {});
+    }
+  };
+
   const handleQuickSaveSales = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickStoreId || !quickMonth) return;
+    const canonicalStoreId = resolveCanonicalStoreId(quickStoreId);
+    const storeName = stores.find((s) => s.id === canonicalStoreId)?.name || canonicalStoreId;
+    const lojaVal = parsePtBrMoney(quickStoreSales);
+    const ifoodVal = parsePtBrMoney(quickIfoodSales);
+    const lojaOrd = parsePtBrInt(quickStoreOrders);
+    const ifoodOrd = parsePtBrInt(quickIfoodOrders);
+
+    const confirmed = await confirmAction({
+      title: 'Salvar faturamento mensal',
+      message: `Você deseja mesmo alterar / salvar o faturamento de ${storeName} (${quickMonth})?`,
+      detail: `Loja: ${formatBRL(lojaVal)} (${lojaOrd} ped.) · iFood: ${formatBRL(ifoodVal)} (${ifoodOrd} ped.)`,
+    });
+    if (!confirmed) return;
+
     setSaving(true);
     try {
-      const id = `${quickStoreId}_${quickMonth}`;
-      const storeName = stores.find((s) => s.id === quickStoreId)?.name || quickStoreId;
-      const lojaVal = Number(quickStoreSales.replace(',', '.')) || 0;
-      const ifoodVal = Number(quickIfoodSales.replace(',', '.')) || 0;
-      const lojaOrd = Number(quickStoreOrders) || 0;
-      const ifoodOrd = Number(quickIfoodOrders) || 0;
+      const id = `${canonicalStoreId}_${quickMonth}`;
       await upsertDocRecord(
         'monthly_sales',
         {
           id,
-          storeId: quickStoreId,
+          storeId: canonicalStoreId,
           month: quickMonth,
           storeSales: lojaVal,
           ifoodSales: ifoodVal,
@@ -712,9 +936,11 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
           entityType: 'Faturamento Mensal',
           entityName: `${storeName} · ${quickMonth}`,
           details: `Loja: ${formatBRL(lojaVal)} (${lojaOrd} ped.) | iFood: ${formatBRL(ifoodVal)} (${ifoodOrd} ped.)`,
-          storeId: quickStoreId,
+          storeId: canonicalStoreId,
         },
       );
+      await cleanupDuplicateMonthDocs(canonicalStoreId, quickMonth, id);
+      await ensureSavedRecordVisible(canonicalStoreId, quickMonth);
       setFeedback(`Faturamento de ${storeName} (${quickMonth}) salvo: ${formatBRL(lojaVal + ifoodVal)}.`);
     } finally {
       setSaving(false);
@@ -723,20 +949,33 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
 
   const handleSaveSales = async (e: React.FormEvent) => {
     e.preventDefault();
+    const canonicalStoreId = resolveCanonicalStoreId(formStoreId);
+    const storeName = stores.find((s) => s.id === canonicalStoreId)?.name || canonicalStoreId;
+    const lojaVal = parsePtBrMoney(formStoreSales);
+    const ifoodVal = parsePtBrMoney(formIfoodSales);
+    const lojaOrd = parsePtBrInt(formStoreOrders);
+    const ifoodOrd = parsePtBrInt(formIfoodOrders);
+
+    const confirmed = await confirmAction({
+      title: 'Salvar faturamento mensal',
+      message: `Você deseja mesmo alterar / salvar o faturamento de ${storeName} (${formMonth})?`,
+      detail: `Loja: ${formatBRL(lojaVal)} (${lojaOrd} ped.) · iFood: ${formatBRL(ifoodVal)} (${ifoodOrd} ped.)`,
+    });
+    if (!confirmed) return;
+
     setSaving(true);
     try {
-      const id = `${formStoreId}_${formMonth}`;
-      const storeName = stores.find((s) => s.id === formStoreId)?.name || formStoreId;
+      const id = `${canonicalStoreId}_${formMonth}`;
       await upsertDocRecord(
         'monthly_sales',
         {
           id,
-          storeId: formStoreId,
+          storeId: canonicalStoreId,
           month: formMonth,
-          storeSales: Number(formStoreSales) || 0,
-          ifoodSales: Number(formIfoodSales) || 0,
-          storeOrders: Number(formStoreOrders) || 0,
-          ifoodOrders: Number(formIfoodOrders) || 0,
+          storeSales: lojaVal,
+          ifoodSales: ifoodVal,
+          storeOrders: lojaOrd,
+          ifoodOrders: ifoodOrd,
           updatedAt: new Date().toISOString(),
         },
         {
@@ -746,12 +985,63 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
           action: 'FATURAMENTO_ATUALIZADO',
           entityType: 'Faturamento Mensal',
           entityName: `${storeName} · ${formMonth}`,
-          details: `Loja: R$ ${formStoreSales || 0} | iFood: R$ ${formIfoodSales || 0}`,
-          storeId: formStoreId,
+          details: `Loja: ${formatBRL(lojaVal)} | iFood: ${formatBRL(ifoodVal)}`,
+          storeId: canonicalStoreId,
         },
       );
+      await cleanupDuplicateMonthDocs(canonicalStoreId, formMonth, id);
+      await ensureSavedRecordVisible(canonicalStoreId, formMonth);
       setFeedback(`Faturamento de ${storeName} (${formMonth}) atualizado com sucesso.`);
       setShowSalesModal(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRestoreOfficialMonth = async (storeId: string, ym: string) => {
+    const canonicalStoreId = resolveCanonicalStoreId(storeId);
+    const seed = REVENUE_ENTRY_SEEDS.find(
+      (e) => e.yearMonth === ym && resolveCanonicalStoreId(e.storeId) === canonicalStoreId,
+    );
+    if (!seed) return;
+    const storeName = stores.find((s) => s.id === canonicalStoreId)?.name || canonicalStoreId;
+    const confirmed = await confirmAction({
+      title: 'Restaurar faturamento oficial',
+      message: `Você deseja restaurar os dados oficiais de ${storeName} (${ym})?`,
+      detail: `Loja: ${formatBRL(seed.storeRevenue)} (${seed.storeOrders} ped.) · iFood: ${formatBRL(seed.ifoodRevenue)} (${seed.ifoodOrders} ped.)`,
+      confirmLabel: 'Sim, restaurar dados',
+    });
+    if (!confirmed) return;
+
+    setSaving(true);
+    try {
+      const id = `${canonicalStoreId}_${ym}`;
+      await upsertDocRecord(
+        'monthly_sales',
+        {
+          id,
+          storeId: canonicalStoreId,
+          month: ym,
+          storeSales: seed.storeRevenue,
+          ifoodSales: seed.ifoodRevenue,
+          storeOrders: seed.storeOrders,
+          ifoodOrders: seed.ifoodOrders,
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          actorEmail: currentUser.email,
+          actorName: currentUser.name,
+          module: 'executive',
+          action: 'FATURAMENTO_RESTAURADO',
+          entityType: 'Faturamento Mensal',
+          entityName: `${storeName} · ${ym}`,
+          details: `Restaurado da base oficial: Loja ${formatBRL(seed.storeRevenue)} | iFood ${formatBRL(seed.ifoodRevenue)}`,
+          storeId: canonicalStoreId,
+        },
+      );
+      await cleanupDuplicateMonthDocs(canonicalStoreId, ym, id);
+      await ensureSavedRecordVisible(canonicalStoreId, ym);
+      setFeedback(`Dados oficiais de ${storeName} (${ym}) restaurados com sucesso!`);
     } finally {
       setSaving(false);
     }
@@ -760,6 +1050,12 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   const handleSaveInlineSalesBatch = async () => {
     const entries = Object.entries(inlineSalesDrafts);
     if (entries.length === 0) return;
+    const confirmed = await confirmAction({
+      title: 'Salvar alterações na base',
+      message: `Você deseja mesmo alterar / salvar as alterações em ${entries.length} lançamento(s)?`,
+    });
+    if (!confirmed) return;
+
     setSaving(true);
     try {
       const now = new Date().toISOString();
@@ -767,10 +1063,11 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
         const base = monthlySales.find((m) => m.id === id)!;
         return {
           ...base,
-          storeSales: Number(d.storeSales.replace(',', '.')) || 0,
-          ifoodSales: Number(d.ifoodSales.replace(',', '.')) || 0,
-          storeOrders: Number(d.storeOrders) || 0,
-          ifoodOrders: Number(d.ifoodOrders) || 0,
+          storeId: resolveCanonicalStoreId(base.storeId),
+          storeSales: parsePtBrMoney(d.storeSales),
+          ifoodSales: parsePtBrMoney(d.ifoodSales),
+          storeOrders: parsePtBrInt(d.storeOrders),
+          ifoodOrders: parsePtBrInt(d.ifoodOrders),
           updatedAt: now,
         };
       });
@@ -798,6 +1095,11 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     store: StoreUnit,
     patch: Partial<StoreUnit>,
   ) => {
+    const confirmed = await confirmAction({
+      title: 'Alterar configuração da loja',
+      message: `Você deseja mesmo alterar a configuração de "${store.name}" no painel de faturamento?`,
+    });
+    if (!confirmed) return;
     await upsertDocRecord(
       'stores',
       {
@@ -816,12 +1118,19 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
         storeId: store.id,
       },
     );
+    setFeedback(`Configuração de "${store.name}" atualizada.`);
   };
 
   const handleDeleteMonthlySales = async (rec: MonthlySalesRecord) => {
+    const storeName = stores.find((s) => s.id === rec.storeId)?.name || rec.storeId;
+    const confirmed = await confirmAction({
+      variant: 'danger',
+      title: 'Excluir lançamento mensal',
+      message: `Você deseja mesmo excluir o faturamento de ${storeName} (${rec.month})?`,
+    });
+    if (!confirmed) return;
     setSaving(true);
     try {
-      const storeName = stores.find((s) => s.id === rec.storeId)?.name || rec.storeId;
       await deleteDocRecord('monthly_sales', rec.id, {
         actorEmail: currentUser.email,
         actorName: currentUser.name,
@@ -842,6 +1151,12 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
   };
 
   const handleDeleteStoreFromRevModal = async (store: StoreUnit) => {
+    const confirmed = await confirmAction({
+      variant: 'danger',
+      title: 'Excluir loja',
+      message: `Você deseja mesmo excluir a loja "${store.name}"?`,
+    });
+    if (!confirmed) return;
     setSaving(true);
     try {
       await deleteDocRecord('stores', store.id, {
@@ -865,6 +1180,11 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
 
   const handleLoadHistoricalRevenue = async () => {
     const entries = getStarterMonthlySalesSeed();
+    const confirmed = await confirmAction({
+      title: 'Carregar histórico 2025-2026',
+      message: `Você deseja mesmo carregar/sincronizar ${entries.length} lançamentos históricos de 2025-2026?`,
+    });
+    if (!confirmed) return;
     const count = await commitBatchDocs(
       'monthly_sales',
       entries as unknown as Array<{ id: string } & Record<string, unknown>>,
@@ -883,7 +1203,13 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
 
   const handleImportRevenueExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    const confirmed = await confirmAction({
+      title: 'Importar planilha de faturamento',
+      message: `Você deseja mesmo importar os lançamentos do arquivo "${file.name}"?`,
+    });
+    if (!confirmed) return;
     const count = await importRevenueSpreadsheet(
       file,
       stores,
@@ -891,7 +1217,6 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
       currentUser.name,
     );
     setFeedback(`${count} registros de faturamento importados de "${file.name}".`);
-    e.target.value = '';
   };
 
   const handleSaveInlineCellQuote = async (
@@ -902,6 +1227,12 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     const val = Number(rawValue.replace(',', '.'));
     setInlineCellKey(null);
     if (!Number.isFinite(val) || val < 0) return;
+    const confirmed = await confirmAction({
+      title: 'Salvar cotação',
+      message: `Você deseja mesmo alterar / salvar a cotação de "${ing.name}" (${ym}) para ${formatBRL(val)}?`,
+    });
+    if (!confirmed) return;
+
     const nextPrices = { ...(ing.prices || {}) };
     if (val === 0) {
       delete nextPrices[ym];
@@ -935,6 +1266,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
         details: `Valor editado na planilha: ${formatBRL(val)}`,
       },
     );
+    setFeedback(`Cotação de "${ing.name}" (${ym}) salva: ${formatBRL(val)}.`);
   };
 
   const handleSaveInlineManualCost = async (
@@ -944,6 +1276,14 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     setInlineManualKey(null);
     const val = rawValue === null ? null : Number(rawValue.replace(',', '.'));
     const nextManual = val !== null && Number.isFinite(val) && val > 0 ? val : null;
+    const confirmed = await confirmAction({
+      title: nextManual ? 'Salvar custo manual' : 'Limpar custo manual',
+      message: nextManual
+        ? `Você deseja mesmo alterar o custo manual de "${ing.name}" para ${formatBRL(nextManual)}?`
+        : `Você deseja mesmo limpar o custo manual de "${ing.name}"?`,
+    });
+    if (!confirmed) return;
+
     const quotedKeys = Object.keys(ing.prices || {}).sort();
     const lastQuoted = quotedKeys.length > 0 ? ing.prices![quotedKeys[quotedKeys.length - 1]] : ing.costPerKg;
     const effectivePrice = nextManual ?? lastQuoted;
@@ -970,12 +1310,25 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
           : `Retornou para última cotação (${formatBRL(lastQuoted)})`,
       },
     );
+    setFeedback(
+      nextManual
+        ? `Custo manual de "${ing.name}" salvo (${formatBRL(nextManual)}).`
+        : `Custo manual de "${ing.name}" limpo (voltou para ${formatBRL(lastQuoted)}).`,
+    );
   };
 
   const handleCreateQuickIngredient = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newIngName.trim()) return;
     const costKg = Number(newIngCost.replace(',', '.')) || 0;
+    const createdName = newIngName.trim();
+    const confirmed = await confirmAction({
+      title: 'Adicionar insumo',
+      message: `Você deseja mesmo salvar o insumo "${createdName}" na planilha de custos?`,
+      detail: `${newIngCat} · ${formatBRL(costKg)}/${newIngUnit}`,
+    });
+    if (!confirmed) return;
+
     const now = new Date().toISOString();
     const ym = availableQuoteMonths[availableQuoteMonths.length - 1] || now.slice(0, 7);
     const baseCost = getBaseUnitCost(costKg, newIngUnit);
@@ -984,7 +1337,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
       'ingredients',
       {
         id,
-        name: newIngName.trim(),
+        name: createdName,
         category: newIngCat,
         unit: newIngUnit,
         costPerKg: costKg,
@@ -998,13 +1351,14 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
         module: 'executive',
         action: 'INSUMO_CRIADO',
         entityType: 'Insumo',
-        entityName: newIngName.trim(),
+        entityName: createdName,
         details: `${newIngCat} · ${formatBRL(costKg)}/${newIngUnit}`,
       },
     );
     setShowNewIngModal(false);
     setNewIngName('');
     setNewIngCost('');
+    setFeedback(`Insumo "${createdName}" adicionado à planilha de custos.`);
   };
 
   const handleImportQuotesSpreadsheet = async (
@@ -1013,6 +1367,12 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const confirmed = await confirmAction({
+      title: 'Importar planilha de cotações',
+      message: `Você deseja mesmo atualizar os custos de insumos com "${file.name}"?`,
+    });
+    if (!confirmed) return;
+
     try {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: 'array' });
@@ -1096,6 +1456,13 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
     e.preventDefault();
     if (!quoteModalIng) return;
     const val = Number(quoteVal.replace(',', '.')) || 0;
+    const confirmed = await confirmAction({
+      title: 'Salvar cotação mensal',
+      message: `Você deseja mesmo alterar / salvar a cotação de "${quoteModalIng.name}" (${quoteMonth})?`,
+      detail: `Novo valor: ${formatBRL(val)}/${quoteModalIng.unit}`,
+    });
+    if (!confirmed) return;
+
     const nextPrices = { ...(quoteModalIng.prices || {}), [quoteMonth]: val };
     const latestYm = Object.keys(nextPrices).sort().pop();
     const latestPrice = latestYm ? nextPrices[latestYm] : val;
@@ -1121,12 +1488,19 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
         details: `Novo preço: ${formatBRL(val)}/${quoteModalIng.unit}`,
       },
     );
+    const savedName = quoteModalIng.name;
     setQuoteModalIng(null);
+    setFeedback(`Cotação de "${savedName}" (${quoteMonth}) salva: ${formatBRL(val)}.`);
   };
 
   const handleImportGoogleSheetsCsv = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sheetsUrl.trim()) return;
+    const confirmed = await confirmAction({
+      title: 'Sincronizar Google Sheets',
+      message: 'Você deseja mesmo importar e atualizar as cotações a partir deste Google Sheets?',
+    });
+    if (!confirmed) return;
     try {
       let url = sheetsUrl.trim();
       const match = url.match(/\/d\/([a-zA-Z0-9-_]+)/);
@@ -1191,15 +1565,6 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
           </p>
         </div>
       </div>
-
-      {feedback && (
-        <div className="flex items-center justify-between rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200">
-          <span>{feedback}</span>
-          <button type="button" onClick={() => setFeedback(null)}>
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
 
       {/* ===================== TAB 1: REVENUE & CHANNELS ===================== */}
       {subTab === 'revenue' && (
@@ -1353,8 +1718,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                   </p>
                 </div>
                 <div className="font-mono text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Prévia: {formatBRL((Number(quickStoreSales.replace(',', '.')) || 0) + (Number(quickIfoodSales.replace(',', '.')) || 0))} ·{' '}
-                  {((Number(quickStoreOrders) || 0) + (Number(quickIfoodOrders) || 0)).toLocaleString('pt-BR')} ped.
+                  Prévia: {formatBRL(parsePtBrMoney(quickStoreSales) + parsePtBrMoney(quickIfoodSales))} ·{' '}
+                  {(parsePtBrInt(quickStoreOrders) + parsePtBrInt(quickIfoodOrders)).toLocaleString('pt-BR')} ped.
                 </div>
               </div>
               <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-7">
@@ -1368,6 +1733,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                     {stores.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name}
+                        {s.revenueIncluded === false ? ' (Oculta no faturamento)' : ''}
                       </option>
                     ))}
                   </select>
@@ -1385,9 +1751,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                 <div>
                   <label className="text-[11px] font-medium text-slate-500">Fat. Loja (R$)</label>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
                     placeholder="0,00"
                     value={quickStoreSales}
                     onChange={(e) => setQuickStoreSales(e.target.value)}
@@ -1397,8 +1762,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                 <div>
                   <label className="text-[11px] font-medium text-slate-500">Ped. Loja</label>
                   <input
-                    type="number"
-                    min="0"
+                    type="text"
+                    inputMode="numeric"
                     placeholder="0"
                     value={quickStoreOrders}
                     onChange={(e) => setQuickStoreOrders(e.target.value)}
@@ -1408,9 +1773,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                 <div>
                   <label className="text-[11px] font-medium text-slate-500">Fat. iFood (R$)</label>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
                     placeholder="0,00"
                     value={quickIfoodSales}
                     onChange={(e) => setQuickIfoodSales(e.target.value)}
@@ -1420,8 +1784,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                 <div>
                   <label className="text-[11px] font-medium text-slate-500">Ped. iFood</label>
                   <input
-                    type="number"
-                    min="0"
+                    type="text"
+                    inputMode="numeric"
                     placeholder="0"
                     value={quickIfoodOrders}
                     onChange={(e) => setQuickIfoodOrders(e.target.value)}
@@ -1732,9 +2096,15 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                         <CartesianGrid strokeDasharray="3 3" stroke="#E2E7E2" />
                         <XAxis dataKey="label" tick={{ fontSize: 12 }} />
                         <YAxis tick={{ fontSize: 12 }} />
-                        <Tooltip formatter={(v: unknown) => formatBRL(Number(v || 0))} />
+                        <Tooltip
+                          formatter={(v: unknown) =>
+                            revMetric === 'orders'
+                              ? `${Number(v || 0).toLocaleString('pt-BR')} pedidos`
+                              : formatBRL(Number(v || 0))
+                          }
+                        />
                         <Legend />
-                        {availableYears.map((y, idx) => (
+                        {yoyYearsToDisplay.map((y, idx) => (
                           <Line
                             key={y}
                             type="monotone"
@@ -1743,6 +2113,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                             stroke={LINE_COLORS[idx % LINE_COLORS.length]}
                             strokeWidth={2.5}
                             dot={{ r: 3 }}
+                            connectNulls
                           />
                         ))}
                       </LineChart>
@@ -1804,8 +2175,24 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                         <YAxis tick={{ fontSize: 11 }} />
                         <Tooltip formatter={(v: unknown) => formatBRL(Number(v || 0))} />
                         <Legend />
-                        <Bar dataKey="loja" stackId="rev" name="Loja Física" fill="#193920" />
-                        <Bar dataKey="ifood" stackId="rev" name="iFood" fill="#4D9E61" />
+                        {channelFilter !== 'ifood' && (
+                          <Bar
+                            dataKey="loja"
+                            stackId="rev"
+                            name="Loja Física"
+                            fill="#193920"
+                            maxBarSize={52}
+                          />
+                        )}
+                        {channelFilter !== 'loja' && (
+                          <Bar
+                            dataKey="ifood"
+                            stackId="rev"
+                            name="iFood"
+                            fill="#4D9E61"
+                            maxBarSize={52}
+                          />
+                        )}
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -1823,8 +2210,22 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                         <YAxis tick={{ fontSize: 11 }} />
                         <Tooltip />
                         <Legend />
-                        <Bar dataKey="storeOrders" name="Pedidos Loja" fill="#2563EB" />
-                        <Bar dataKey="ifoodOrders" name="Pedidos iFood" fill="#D97706" />
+                        {channelFilter !== 'ifood' && (
+                          <Bar
+                            dataKey="storeOrders"
+                            name="Pedidos Loja"
+                            fill="#2563EB"
+                            maxBarSize={42}
+                          />
+                        )}
+                        {channelFilter !== 'loja' && (
+                          <Bar
+                            dataKey="ifoodOrders"
+                            name="Pedidos iFood"
+                            fill="#D97706"
+                            maxBarSize={42}
+                          />
+                        )}
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -1859,10 +2260,13 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                       <Line
                         key={st.id}
                         type="monotone"
-                        dataKey={st.tag || st.name}
+                        dataKey={st.id}
                         name={st.name}
                         stroke={LINE_COLORS[idx % LINE_COLORS.length]}
                         strokeWidth={2.5}
+                        dot={{ r: 4 }}
+                        activeDot={{ r: 6 }}
+                        connectNulls
                       />
                     ))}
                   </LineChart>
@@ -1922,17 +2326,31 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                     Edite valores de Loja, iFood e Pedidos diretamente na tabela e clique em Salvar
                   </p>
                 </div>
-                {Object.keys(inlineSalesDrafts).length > 0 && canEdit && (
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={handleSaveInlineSalesBatch}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={baseEditStoreFilter}
+                    onChange={(e) => setBaseEditStoreFilter(e.target.value)}
+                    className="rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1.5 text-xs font-medium dark:border-[#223125] dark:bg-[#0B120D]"
                   >
-                    <Save className="h-3.5 w-3.5" />
-                    Salvar Alterações ({Object.keys(inlineSalesDrafts).length})
-                  </button>
-                )}
+                    <option value="all">Todas as Lojas ({filteredSales.length})</option>
+                    {visibleStores.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                  {Object.keys(inlineSalesDrafts).length > 0 && canEdit && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleSaveInlineSalesBatch}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      Salvar Alterações ({Object.keys(inlineSalesDrafts).length})
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -1950,8 +2368,16 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                   </thead>
                   <tbody className="divide-y divide-[#E2E7E2] dark:divide-[#223125]">
                     {[...filteredSales]
-                      .sort((a, b) => b.month.localeCompare(a.month))
-                      .slice(0, 120)
+                      .filter(
+                        (r) =>
+                          baseEditStoreFilter === 'all' || r.storeId === baseEditStoreFilter,
+                      )
+                      .sort(
+                        (a, b) =>
+                          b.month.localeCompare(a.month) ||
+                          a.storeId.localeCompare(b.storeId),
+                      )
+                      .slice(0, 500)
                       .map((rec) => {
                         const d = inlineSalesDrafts[rec.id];
                         const stName = stores.find((s) => s.id === rec.storeId)?.name || rec.storeId;
@@ -1959,9 +2385,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                         const iVal = d ? d.ifoodSales : String(rec.ifoodSales);
                         const soVal = d ? d.storeOrders : String(rec.storeOrders || 0);
                         const ioVal = d ? d.ifoodOrders : String(rec.ifoodOrders || 0);
-                        const totalVal =
-                          (Number(sVal.replace(',', '.')) || 0) +
-                          (Number(iVal.replace(',', '.')) || 0);
+                        const totalVal = parsePtBrMoney(sVal) + parsePtBrMoney(iVal);
                         const setF = (
                           k: 'storeSales' | 'ifoodSales' | 'storeOrders' | 'ifoodOrders',
                           v: string,
@@ -1969,8 +2393,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                           setInlineSalesDrafts((prev) => ({
                             ...prev,
                             [rec.id]: {
-                              storeSales: prev[rec.id]?.storeSales ?? String(rec.storeSales),
-                              ifoodSales: prev[rec.id]?.ifoodSales ?? String(rec.ifoodSales),
+                              storeSales: prev[rec.id]?.storeSales ?? String(rec.storeSales).replace('.', ','),
+                              ifoodSales: prev[rec.id]?.ifoodSales ?? String(rec.ifoodSales).replace('.', ','),
                               storeOrders: prev[rec.id]?.storeOrders ?? String(rec.storeOrders || 0),
                               ifoodOrders: prev[rec.id]?.ifoodOrders ?? String(rec.ifoodOrders || 0),
                               [k]: v,
@@ -1982,8 +2406,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                             <td className="px-3 py-2 font-mono">{rec.month}</td>
                             <td className="px-3 py-2 text-right">
                               <input
-                                type="number"
-                                step="0.01"
+                                type="text"
+                                inputMode="decimal"
                                 disabled={!canEdit}
                                 value={sVal}
                                 onChange={(e) => setF('storeSales', e.target.value)}
@@ -1992,8 +2416,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                             </td>
                             <td className="px-3 py-2 text-right">
                               <input
-                                type="number"
-                                step="0.01"
+                                type="text"
+                                inputMode="decimal"
                                 disabled={!canEdit}
                                 value={iVal}
                                 onChange={(e) => setF('ifoodSales', e.target.value)}
@@ -2002,7 +2426,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                             </td>
                             <td className="px-3 py-2 text-right">
                               <input
-                                type="number"
+                                type="text"
+                                inputMode="numeric"
                                 disabled={!canEdit}
                                 value={soVal}
                                 onChange={(e) => setF('storeOrders', e.target.value)}
@@ -2011,7 +2436,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                             </td>
                             <td className="px-3 py-2 text-right">
                               <input
-                                type="number"
+                                type="text"
+                                inputMode="numeric"
                                 disabled={!canEdit}
                                 value={ioVal}
                                 onChange={(e) => setF('ifoodOrders', e.target.value)}
@@ -2253,7 +2679,7 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
         const includedNetworkIds = new Set(
           stores.filter((s) => s.revenueIncluded !== false).map((s) => s.id),
         );
-        const networkPeriodTotal = monthlySales
+        const networkPeriodTotal = normalizedMonthlySales
           .filter((m) => {
             if (!includedNetworkIds.has(m.storeId)) return false;
             const y = Number(m.month.slice(0, 4));
@@ -2576,27 +3002,113 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                   </div>
                 </div>
 
-                {/* Single-Store Monthly Evolution Chart */}
-                {singleUnitMonths.length > 0 && (
-                  <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
-                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                      Evolução Mensal — {focusedStoreMeta.name}
-                    </h3>
-                    <div className="mt-4 h-64 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={singleUnitMonths}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#E2E7E2" />
-                          <XAxis dataKey="yearMonth" tick={{ fontSize: 11 }} />
-                          <YAxis tick={{ fontSize: 11 }} />
-                          <Tooltip formatter={(v: unknown) => formatBRL(Number(v || 0))} />
-                          <Legend />
-                          <Bar dataKey="loja" name="Loja Física" stackId="a" fill="#193920" />
-                          <Bar dataKey="ifood" name="iFood Delivery" stackId="a" fill="#4D9E61" />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
+                {focusedStoreMeta.revenueIncluded === false && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                    <span>
+                      Esta unidade está marcada como <strong>oculta</strong> na consolidação geral de faturamento da rede.
+                    </span>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleToggleStoreRevenueConfig(focusedStoreMeta, {
+                            revenueIncluded: true,
+                          })
+                        }
+                        className="rounded-lg bg-[#193920] px-3 py-1.5 font-semibold text-white hover:bg-[#122B18]"
+                      >
+                        Incluir no Faturamento da Rede
+                      </button>
+                    )}
                   </div>
                 )}
+
+                {/* Single-Store Monthly Evolution Chart */}
+                {singleUnitMonths.length > 0 && (() => {
+                  const avgUnitTotal =
+                    singleUnitMonths.reduce((acc, m) => acc + m.total, 0) /
+                    Math.max(1, singleUnitMonths.length);
+                  const blankMonths = singleUnitMonths.filter(
+                    (m) => m.total <= 0 || (avgUnitTotal > 10000 && m.total < 500),
+                  );
+                  return (
+                    <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                          Evolução Mensal — {focusedStoreMeta.name}
+                        </h3>
+                      </div>
+                      {blankMonths.length > 0 && (
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                          <span>
+                            {blankMonths.length === 1
+                              ? `O mês ${blankMonths[0].yearMonth} está com faturamento ${formatBRL(blankMonths[0].total)}, por isso não aparece barra no gráfico.`
+                              : `${blankMonths.length} meses (${blankMonths.map((b) => b.yearMonth).join(', ')}) estão zerados ou muito baixos, sem barra visível no gráfico.`}
+                          </span>
+                          {canEdit && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {blankMonths.map((b) => {
+                                const hasOfficial = REVENUE_ENTRY_SEEDS.some(
+                                  (e) =>
+                                    e.yearMonth === b.yearMonth &&
+                                    resolveCanonicalStoreId(e.storeId) === focusedStoreMeta.id,
+                                );
+                                return (
+                                  <React.Fragment key={b.yearMonth}>
+                                    {hasOfficial && (
+                                      <button
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() =>
+                                          handleRestoreOfficialMonth(focusedStoreMeta.id, b.yearMonth)
+                                        }
+                                        className="rounded-md bg-[#193920] px-2.5 py-1 font-semibold text-white hover:bg-[#122B18] disabled:opacity-50"
+                                      >
+                                        Restaurar {b.yearMonth}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditor(focusedStoreMeta.id, b.yearMonth)}
+                                      className="rounded-md border border-amber-400 bg-white px-2.5 py-1 font-semibold text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-[#0B120D] dark:text-amber-200"
+                                    >
+                                      Editar {b.yearMonth}
+                                    </button>
+                                  </React.Fragment>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      <div className="mt-4 h-64 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={singleUnitMonths}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="#E2E7E2" />
+                            <XAxis dataKey="yearMonth" tick={{ fontSize: 11 }} />
+                            <YAxis tick={{ fontSize: 11 }} />
+                            <Tooltip formatter={(v: unknown) => formatBRL(Number(v || 0))} />
+                            <Legend />
+                            <Bar
+                              dataKey="loja"
+                              name="Loja Física"
+                              stackId="a"
+                              fill="#193920"
+                              maxBarSize={56}
+                            />
+                            <Bar
+                              dataKey="ifood"
+                              name="iFood Delivery"
+                              stackId="a"
+                              fill="#4D9E61"
+                              maxBarSize={56}
+                            />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Single-Store Month-by-Month Breakdown Table */}
                 <div className="overflow-hidden rounded-xl border border-[#E2E7E2] bg-white dark:border-[#223125] dark:bg-[#121C14]">
@@ -2730,6 +3242,52 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                     </p>
                   </div>
                 </div>
+
+                {/* Comparative Bar Chart Across Stores */}
+                {storeBreakdown.length > 0 && (
+                  <div className="rounded-xl border border-[#E2E7E2] bg-white p-5 dark:border-[#223125] dark:bg-[#121C14]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                          Comparativo de Faturamento por Unidade
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          Loja Física e iFood Delivery no período filtrado — clique no nome da loja abaixo para ver mês a mês
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-4 h-72 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={storeBreakdown.map((r) => ({
+                            ...r,
+                            shortLabel: r.name.replace(/^Loja\s+/i, ''),
+                          }))}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2E7E2" />
+                          <XAxis dataKey="shortLabel" tick={{ fontSize: 11 }} />
+                          <YAxis tick={{ fontSize: 11 }} />
+                          <Tooltip formatter={(v: unknown) => formatBRL(Number(v || 0))} />
+                          <Legend />
+                          <Bar
+                            dataKey="loja"
+                            stackId="unit"
+                            name="Loja Física"
+                            fill="#193920"
+                            maxBarSize={56}
+                          />
+                          <Bar
+                            dataKey="ifood"
+                            stackId="unit"
+                            name="iFood Delivery"
+                            fill="#4D9E61"
+                            maxBarSize={56}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                )}
 
                 {/* Desempenho Comparativo por Loja Table */}
                 <div className="overflow-hidden rounded-xl border border-[#E2E7E2] bg-white dark:border-[#223125] dark:bg-[#121C14]">
@@ -3714,7 +4272,10 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                   className="rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 text-sm dark:border-[#223125] dark:bg-[#0B120D]"
                 >
                   {stores.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                      {s.revenueIncluded === false ? ' (Oculta)' : ''}
+                    </option>
                   ))}
                 </select>
                 <input
@@ -3729,8 +4290,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                 <div>
                   <label className="text-xs text-slate-500">Vendas Loja (R$)</label>
                   <input
-                    type="number"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     required
                     value={formStoreSales}
                     onChange={(e) => setFormStoreSales(e.target.value)}
@@ -3740,8 +4301,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                 <div>
                   <label className="text-xs text-slate-500">Vendas iFood (R$)</label>
                   <input
-                    type="number"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     required
                     value={formIfoodSales}
                     onChange={(e) => setFormIfoodSales(e.target.value)}
@@ -3753,7 +4314,8 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                 <div>
                   <label className="text-xs text-slate-500">Pedidos Loja</label>
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="numeric"
                     value={formStoreOrders}
                     onChange={(e) => setFormStoreOrders(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 text-sm font-mono dark:border-[#223125] dark:bg-[#0B120D]"
@@ -3762,12 +4324,22 @@ export const ExecutiveNetworkView: React.FC<ExecutiveNetworkViewProps> = ({
                 <div>
                   <label className="text-xs text-slate-500">Pedidos iFood</label>
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="numeric"
                     value={formIfoodOrders}
                     onChange={(e) => setFormIfoodOrders(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-white px-3 py-2 text-sm font-mono dark:border-[#223125] dark:bg-[#0B120D]"
                   />
                 </div>
+              </div>
+              <div className="rounded-lg bg-[#F6F8F6] px-3 py-2 font-mono text-xs text-slate-700 dark:bg-[#0B120D] dark:text-slate-200">
+                Total calculado:{' '}
+                <strong>
+                  {formatBRL(parsePtBrMoney(formStoreSales) + parsePtBrMoney(formIfoodSales))}
+                </strong>{' '}
+                ·{' '}
+                {(parsePtBrInt(formStoreOrders) + parsePtBrInt(formIfoodOrders)).toLocaleString('pt-BR')}{' '}
+                pedidos
               </div>
             </div>
             <div className="mt-5 flex justify-end gap-2">
