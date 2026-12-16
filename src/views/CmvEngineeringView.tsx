@@ -3955,7 +3955,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
 
                     const editKey = `${pricingChan}::${prod.id}`;
                     const promoFinal = computePromoComboFinalPrice(
-                      activePrice,
+                      suggestedPrice,
                       prod.promoDiscountPct || 0,
                       prod.comboDiscountType || 'pct',
                       prod.comboDiscountValue || 0,
@@ -7357,32 +7357,50 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
               {(() => {
                 const s = productSummaries.get(editingPromoProd.id);
                 if (!s) return null;
+                const promoVal = Number(promoPctInput.replace(',', '.')) || 0;
+                const comboVal = Number(comboValInput.replace(',', '.')) || 0;
                 const finalStore = computePromoComboFinalPrice(
-                  s.activeStorePrice,
-                  Number(promoPctInput) || 0,
+                  s.suggestedStorePrice,
+                  promoVal,
                   comboTypeInput,
-                  Number(comboValInput) || 0,
+                  comboVal,
                 );
                 const finalDel = computePromoComboFinalPrice(
-                  s.activeIfoodPrice,
-                  Number(promoPctInput) || 0,
+                  s.suggestedIfoodPrice,
+                  promoVal,
                   comboTypeInput,
-                  Number(comboValInput) || 0,
+                  comboVal,
+                );
+                const finalExp = computePromoComboFinalPrice(
+                  s.suggestedExpressPrice,
+                  promoVal,
+                  comboTypeInput,
+                  comboVal,
                 );
                 const cmvStore = finalStore > 0 ? (s.totalStoreCost / finalStore) * 100 : 0;
                 const cmvDel = finalDel > 0 ? (s.totalIfoodCost / finalDel) * 100 : 0;
+                const cmvExp = finalExp > 0 ? (s.totalExpressCost / finalExp) * 100 : 0;
                 return (
                   <div className="rounded-lg bg-[#F6F8F6] p-3 font-mono tabular-nums dark:bg-[#0B120D]">
+                    <p className="mb-2 font-sans text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      Calculado sobre o Preço Sugerido (Custo × Markup)
+                    </p>
                     <div className="flex justify-between">
-                      <span>Loja c/ Desconto:</span>
+                      <span>Loja ({formatBRL(s.suggestedStorePrice)}):</span>
                       <span>
                         <strong>{formatBRL(finalStore)}</strong> (CMV {formatPct(cmvStore)})
                       </span>
                     </div>
                     <div className="mt-1 flex justify-between">
-                      <span>Delivery c/ Desconto:</span>
+                      <span>Delivery ({formatBRL(s.suggestedIfoodPrice)}):</span>
                       <span>
                         <strong>{formatBRL(finalDel)}</strong> (CMV {formatPct(cmvDel)})
+                      </span>
+                    </div>
+                    <div className="mt-1 flex justify-between">
+                      <span>Express ({formatBRL(s.suggestedExpressPrice)}):</span>
+                      <span>
+                        <strong>{formatBRL(finalExp)}</strong> (CMV {formatPct(cmvExp)})
                       </span>
                     </div>
                   </div>
