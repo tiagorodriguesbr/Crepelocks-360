@@ -257,11 +257,12 @@ service cloud.firestore {
 
     function isValidCmvSettings(data) {
       return data.keys().hasAll(['id', 'roundingRule', 'kitViagemCost', 'embalagemLojaCost', 'cards']) &&
-        data.keys().hasOnly(['id', 'roundingRule', 'kitViagemCost', 'embalagemLojaCost', 'cards', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'roundingRule', 'kitViagemCost', 'embalagemLojaCost', 'embalagemExpressCost', 'cards', 'updatedAt']) &&
         isValidId(data.id) &&
         data.roundingRule in ['half', 'ceil', 'exact'] &&
         data.kitViagemCost is number &&
         data.embalagemLojaCost is number &&
+        (!('embalagemExpressCost' in data) || data.embalagemExpressCost is number) &&
         data.cards is map;
     }
 

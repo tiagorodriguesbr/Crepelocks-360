@@ -2921,6 +2921,9 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   );
   const [pkgLojaDraft, setPkgLojaDraft] = useState(String(cmvSettings.embalagemLojaCost));
   const [pkgViagemDraft, setPkgViagemDraft] = useState(String(cmvSettings.kitViagemCost));
+  const [pkgExpressDraft, setPkgExpressDraft] = useState(
+    String(cmvSettings.embalagemExpressCost ?? cmvSettings.embalagemLojaCost),
+  );
   const [roundingDraft, setRoundingDraft] = useState<CmvSettingsRecord['roundingRule']>(
     cmvSettings.roundingRule,
   );
@@ -2930,6 +2933,9 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setCardDrafts(cmvSettings.cards);
     setPkgLojaDraft(String(cmvSettings.embalagemLojaCost));
     setPkgViagemDraft(String(cmvSettings.kitViagemCost));
+    setPkgExpressDraft(
+      String(cmvSettings.embalagemExpressCost ?? cmvSettings.embalagemLojaCost),
+    );
     setRoundingDraft(cmvSettings.roundingRule);
   }, [cmvSettings]);
 
@@ -3033,6 +3039,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         ...cmvSettings,
         embalagemLojaCost: Number(pkgLojaDraft.replace(',', '.')) || 0,
         kitViagemCost: Number(pkgViagemDraft.replace(',', '.')) || 0,
+        embalagemExpressCost: Number(pkgExpressDraft.replace(',', '.')) || 0,
         roundingRule: roundingDraft,
         updatedAt: new Date().toISOString(),
       };
@@ -3043,7 +3050,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         action: 'EMBALAGEM_PADRAO_ATUALIZADA',
         entityType: 'Configuração CMV',
         entityName: 'Parâmetros Globais',
-        details: `Emb. Loja: ${formatBRL(updated.embalagemLojaCost)} · Emb. Delivery: ${formatBRL(updated.kitViagemCost)} · Regra: ${updated.roundingRule}`,
+        details: `Emb. Loja: ${formatBRL(updated.embalagemLojaCost)} · Emb. Delivery: ${formatBRL(updated.kitViagemCost)} · Emb. Express: ${formatBRL(updated.embalagemExpressCost ?? 0)} · Regra: ${updated.roundingRule}`,
       });
       flashToast('Parâmetros globais de embalagem e arredondamento confirmados.');
     } finally {
@@ -4192,7 +4199,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                     <th className="px-4 py-3">Categoria</th>
                     <th className="px-4 py-3 text-right">Custo Insumos</th>
                     <th className="px-4 py-3 text-right">
-                      {fichaChannel === 'delivery' ? 'Emb. Delivery' : 'Emb. Loja'}
+                      {fichaChannel === 'delivery'
+                        ? 'Emb. Delivery'
+                        : fichaChannel === 'express'
+                          ? 'Emb. Express'
+                          : 'Emb. Loja'}
                     </th>
                     <th className="px-4 py-3 text-right">Custo Total</th>
                     <th className="px-4 py-3 text-right">Preço Venda*</th>
@@ -4978,7 +4989,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 </button>
               )}
             </div>
-            <div className="mt-4 grid gap-4 sm:grid-cols-3">
+            <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                   Embalagem Loja Padrão (R$)
@@ -5002,6 +5013,19 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   disabled={!canEdit}
                   value={pkgViagemDraft}
                   onChange={(e) => setPkgViagemDraft(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-3 py-2 font-mono text-sm dark:border-[#223125] dark:bg-[#0B120D]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Embalagem Express Padrão (R$)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  disabled={!canEdit}
+                  value={pkgExpressDraft}
+                  onChange={(e) => setPkgExpressDraft(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-[#E2E7E2] bg-[#F6F8F6] px-3 py-2 font-mono text-sm dark:border-[#223125] dark:bg-[#0B120D]"
                 />
               </div>

@@ -69,6 +69,7 @@ export const DEFAULT_CMV_SETTINGS: CmvSettingsRecord = {
   roundingRule: 'half',
   kitViagemCost: 0.81,
   embalagemLojaCost: 0.27,
+  embalagemExpressCost: 0.27,
   cards: {
     delivery: {
       id: 'card_del',

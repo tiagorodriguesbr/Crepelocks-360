@@ -266,6 +266,7 @@ export interface CmvSettingsRecord {
   roundingRule: 'half' | 'ceil' | 'exact';
   kitViagemCost: number;
   embalagemLojaCost: number;
+  embalagemExpressCost?: number;
   cards: Record<MarkupCardKey, MarkupCardConfig>;
   updatedAt: string;
 }

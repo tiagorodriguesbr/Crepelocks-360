@@ -547,12 +547,16 @@ export function computeProductCostSummary(
     .reduce((acc, p) => acc + (p.cost || 0), 0);
 
   const skipDefault = Boolean(product.skipDefaultPackaging);
+  const expressPkgDefault =
+    typeof cmvSettings.embalagemExpressCost === 'number'
+      ? cmvSettings.embalagemExpressCost
+      : cmvSettings.embalagemLojaCost;
   const storePkgCost =
     rawStorePkg > 0 ? rawStorePkg : skipDefault ? 0 : cmvSettings.embalagemLojaCost;
   const deliveryPkgCost =
     rawDeliveryPkg > 0 ? rawDeliveryPkg : skipDefault ? 0 : cmvSettings.kitViagemCost;
   const expressPkgCost =
-    rawExpressPkg > 0 ? rawExpressPkg : skipDefault ? 0 : cmvSettings.embalagemLojaCost;
+    rawExpressPkg > 0 ? rawExpressPkg : skipDefault ? 0 : expressPkgDefault;
 
   const totalStoreCost = storeItemsCost + storePkgCost;
   const totalIfoodCost = deliveryItemsCost + deliveryPkgCost;

@@ -730,6 +730,10 @@ function normalizeCmvSettingsDoc(
       raw.embalagemLojaCost,
       DEFAULT_CMV_SETTINGS.embalagemLojaCost,
     ),
+    embalagemExpressCost: parsePtBrNumber(
+      raw.embalagemExpressCost,
+      DEFAULT_CMV_SETTINGS.embalagemExpressCost ?? DEFAULT_CMV_SETTINGS.embalagemLojaCost,
+    ),
     cards: {
       delivery: normalizeCard('delivery'),
       store: normalizeCard('store'),

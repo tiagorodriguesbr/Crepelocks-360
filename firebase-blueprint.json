@@ -186,6 +186,7 @@
         "roundingRule": { "type": "string", "enum": ["half", "ceil", "exact"] },
         "kitViagemCost": { "type": "number" },
         "embalagemLojaCost": { "type": "number" },
+        "embalagemExpressCost": { "type": "number" },
         "cards": { "type": "object" },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
