@@ -1873,7 +1873,19 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       const refProd = products.find((p) => p.id === addItemSourceId);
       if (!refProd || refProd.id === editingProd?.id) return;
       const sum = productSummaries.get(refProd.id);
-      const unitCost = sum ? sum.storeItemsCost : 0;
+      const unitCost = !sum
+        ? 0
+        : addItemChannel === 'delivery'
+          ? sum.deliveryItemsCost
+          : addItemChannel === 'express'
+            ? sum.expressItemsCost
+            : addItemChannel === 'loja'
+              ? sum.storeItemsCost
+              : sum.storeItemsCost > 0
+                ? sum.storeItemsCost
+                : sum.deliveryItemsCost > 0
+                  ? sum.deliveryItemsCost
+                  : sum.expressItemsCost;
       setPItems((prev) => [
         ...prev,
         {
@@ -1936,20 +1948,32 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       const refProd = products.find((p) => p.id === id);
       if (!refProd || refProd.id === editingProd?.id) return;
       const sum = productSummaries.get(refProd.id);
-      const unitCost = sum ? sum.storeItemsCost : 0;
       setPItems((prev) =>
-        prev.map((it, i) =>
-          i === idx
-            ? {
-                ...it,
-                itemType: 'product',
-                productId: refProd.id,
-                ingredientName: refProd.name,
-                unit: 'un',
-                cost: Number(((it.weight > 0 ? it.weight : 1) * unitCost).toFixed(2)),
-              }
-            : it,
-        ),
+        prev.map((it, i) => {
+          if (i !== idx) return it;
+          const ch = it.channel || 'all';
+          const unitCost = !sum
+            ? 0
+            : ch === 'delivery'
+              ? sum.deliveryItemsCost
+              : ch === 'express'
+                ? sum.expressItemsCost
+                : ch === 'loja'
+                  ? sum.storeItemsCost
+                  : sum.storeItemsCost > 0
+                    ? sum.storeItemsCost
+                    : sum.deliveryItemsCost > 0
+                      ? sum.deliveryItemsCost
+                      : sum.expressItemsCost;
+          return {
+            ...it,
+            itemType: 'product',
+            productId: refProd.id,
+            ingredientName: refProd.name,
+            unit: 'un',
+            cost: Number(((it.weight > 0 ? it.weight : 1) * unitCost).toFixed(2)),
+          };
+        }),
       );
     } else if (kind === 'ing') {
       const ing = effectiveIngredients.find((x) => x.id === id) || ingredients.find((x) => x.id === id);
@@ -2260,6 +2284,21 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     return scored.map((s) => s.item);
   };
 
+  const getProductUnitCostForChannel = (
+    sum: ReturnType<typeof computeProductCostSummary> | undefined,
+    ch: 'all' | 'loja' | 'delivery' | 'express' = 'all',
+  ) => {
+    if (!sum) return 0;
+    if (ch === 'delivery') return sum.deliveryItemsCost;
+    if (ch === 'express') return sum.expressItemsCost;
+    if (ch === 'loja') return sum.storeItemsCost;
+    return sum.storeItemsCost > 0
+      ? sum.storeItemsCost
+      : sum.deliveryItemsCost > 0
+        ? sum.deliveryItemsCost
+        : sum.expressItemsCost;
+  };
+
   const prodPickerOptions = useMemo(() => {
     if (addItemSourceType === 'subrecipe') {
       return effectiveSubRecipes.map((s) => ({
@@ -2274,7 +2313,9 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         .map((p) => ({
           id: p.id,
           name: p.name,
-          meta: `${p.category || p.classification || 'Produto'} · ${formatBRL(productSummaries.get(p.id)?.storeItemsCost || 0)}`,
+          meta: `${p.category || p.classification || 'Produto'} · ${formatBRL(
+            getProductUnitCostForChannel(productSummaries.get(p.id), addItemChannel),
+          )}`,
         }));
     }
     return effectiveIngredients.map((i) => ({
@@ -2282,7 +2323,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       name: i.name,
       meta: `${i.category || 'Insumo'} · ${formatBRL(i.costPerKg)}/${i.unit}`,
     }));
-  }, [addItemSourceType, effectiveIngredients, effectiveSubRecipes, products, editingProd, productSummaries]);
+  }, [addItemSourceType, addItemChannel, effectiveIngredients, effectiveSubRecipes, products, editingProd, productSummaries]);
 
   const filteredProdPickerOptions = useMemo(
     () => filterPickerList(prodPickerOptions, addItemSearch),
@@ -2331,7 +2372,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         .map((p) => ({
           id: `prod::${p.id}`,
           name: p.name,
-          meta: `Produto · ${formatBRL(productSummaries.get(p.id)?.storeItemsCost || 0)}/un`,
+          meta: `Produto · ${formatBRL(getProductUnitCostForChannel(productSummaries.get(p.id), 'all'))}/un`,
         })),
     ];
     return filterPickerList(combined, relinkSearch).slice(0, 60);
@@ -2370,13 +2411,16 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
       if (!prod) continue;
       const qty = Math.max(0, parseDecimalInput(rawQty));
       if (qty <= 0) continue;
-      const unitCost = productSummaries.get(prod.id)?.storeItemsCost || 0;
+      const unitCost = getProductUnitCostForChannel(
+        productSummaries.get(prod.id),
+        comboPickerChannel,
+      );
       const subtotal = Number((qty * unitCost).toFixed(2));
       totalCost += subtotal;
       selectedList.push({ prod, qty, unitCost, subtotal });
     }
     return { selectedList, totalCost: Number(totalCost.toFixed(2)) };
-  }, [comboPickerQtys, products, productSummaries]);
+  }, [comboPickerQtys, comboPickerChannel, products, productSummaries]);
 
   const handleAddSelectedComboProducts = () => {
     if (comboPickerSummary.selectedList.length === 0) return;
@@ -6243,7 +6287,14 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
               <div className="rounded-xl border border-[#E2E7E2] p-4 dark:border-[#223125]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-                    Composição da Ficha ({pItems.length} itens · Insumos {formatBRL(draftProductSummary.storeItemsCost)})
+                    Composição da Ficha ({pItems.length} itens · Insumos{' '}
+                    {formatBRL(
+                      draftProductSummary.resolvedItems.reduce(
+                        (sum, r) => sum + r.resolved.totalCost,
+                        0,
+                      ),
+                    )}
+                    )
                   </h4>
                   {draftProductSummary.unlinkedItemsCount > 0 && (
                     <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
@@ -6453,7 +6504,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                         comboPickerFilteredProducts.map((p) => {
                           const isChecked = comboPickerQtys[p.id] !== undefined;
                           const sum = productSummaries.get(p.id);
-                          const unitCost = sum ? sum.storeItemsCost : 0;
+                          const unitCost = getProductUnitCostForChannel(sum, comboPickerChannel);
                           const qtyNum = isChecked
                             ? Math.max(0, parseDecimalInput(comboPickerQtys[p.id]))
                             : 1;

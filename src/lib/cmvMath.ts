@@ -483,10 +483,34 @@ export function computeProductCostSummary(
         storeLineCost = Number((qty * subProdSummary.storeItemsCost).toFixed(2));
         deliveryLineCost = Number((qty * subProdSummary.deliveryItemsCost).toFixed(2));
         expressLineCost = Number((qty * subProdSummary.expressItemsCost).toFixed(2));
-        const unitCost = subProdSummary.storeItemsCost;
+        const itemCh = item.channel || 'all';
+        const displayUnitCost =
+          itemCh === 'delivery'
+            ? subProdSummary.deliveryItemsCost
+            : itemCh === 'express'
+              ? subProdSummary.expressItemsCost
+              : itemCh === 'loja'
+                ? subProdSummary.storeItemsCost
+                : subProdSummary.storeItemsCost > 0
+                  ? subProdSummary.storeItemsCost
+                  : subProdSummary.deliveryItemsCost > 0
+                    ? subProdSummary.deliveryItemsCost
+                    : subProdSummary.expressItemsCost;
+        const displayLineCost =
+          itemCh === 'delivery'
+            ? deliveryLineCost
+            : itemCh === 'express'
+              ? expressLineCost
+              : itemCh === 'loja'
+                ? storeLineCost
+                : storeLineCost > 0
+                  ? storeLineCost
+                  : deliveryLineCost > 0
+                    ? deliveryLineCost
+                    : expressLineCost;
         resolved = {
-          totalCost: storeLineCost,
-          unitCost,
+          totalCost: displayLineCost,
+          unitCost: displayUnitCost,
           matchedType: 'product',
           matchedId: refProd.id,
           matchedName: refProd.name,
