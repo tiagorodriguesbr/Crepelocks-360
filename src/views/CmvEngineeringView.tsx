@@ -1560,7 +1560,7 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const [pPkgItems, setPPkgItems] = useState<PackagingItemRecord[]>([]);
   const [linkingIdx, setLinkingIdx] = useState<number | null>(null);
 
-  const [addItemSourceType, setAddItemSourceType] = useState<'ingredient' | 'subrecipe' | 'product'>('ingredient');
+  const [addItemSourceType, setAddItemSourceType] = useState<'ingredient' | 'subrecipe' | 'product' | 'combo_products'>('ingredient');
   const [addItemSourceId, setAddItemSourceId] = useState('');
   const [addItemSearch, setAddItemSearch] = useState('');
   const [addItemDropdownOpen, setAddItemDropdownOpen] = useState(false);
@@ -1568,6 +1568,11 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
   const [addItemWeight, setAddItemWeight] = useState('50');
   const [addItemChannel, setAddItemChannel] = useState<'all' | 'loja' | 'delivery' | 'express'>('all');
   const [itemWeightDrafts, setItemWeightDrafts] = useState<Record<number, string>>({});
+
+  const [comboPickerSearch, setComboPickerSearch] = useState('');
+  const [comboPickerCat, setComboPickerCat] = useState('all');
+  const [comboPickerChannel, setComboPickerChannel] = useState<'all' | 'loja' | 'delivery' | 'express'>('all');
+  const [comboPickerQtys, setComboPickerQtys] = useState<Record<string, string>>({});
 
   const [addPkgName, setAddPkgName] = useState('');
   const [addPkgCost, setAddPkgCost] = useState('');
@@ -1629,6 +1634,10 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
     setAddItemSearch('');
     setAddItemDropdownOpen(false);
     setAddItemWeight('50');
+    setComboPickerSearch('');
+    setComboPickerCat('all');
+    setComboPickerChannel('all');
+    setComboPickerQtys({});
     setShowProdModal(true);
   };
 
@@ -1919,6 +1928,25 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                 ingredientName: sub.name,
                 unit: sub.unit || it.unit,
                 cost: Number((it.weight * sub.costPerUnit).toFixed(2)),
+              }
+            : it,
+        ),
+      );
+    } else if (kind === 'prod') {
+      const refProd = products.find((p) => p.id === id);
+      if (!refProd || refProd.id === editingProd?.id) return;
+      const sum = productSummaries.get(refProd.id);
+      const unitCost = sum ? sum.storeItemsCost : 0;
+      setPItems((prev) =>
+        prev.map((it, i) =>
+          i === idx
+            ? {
+                ...it,
+                itemType: 'product',
+                productId: refProd.id,
+                ingredientName: refProd.name,
+                unit: 'un',
+                cost: Number(((it.weight > 0 ? it.weight : 1) * unitCost).toFixed(2)),
               }
             : it,
         ),
@@ -2298,9 +2326,74 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
         name: ing.name,
         meta: `${ing.category || 'Insumo'} · ${formatBRL(ing.costPerKg)}/${ing.unit}`,
       })),
+      ...products
+        .filter((p) => p.id !== editingProd?.id)
+        .map((p) => ({
+          id: `prod::${p.id}`,
+          name: p.name,
+          meta: `Produto · ${formatBRL(productSummaries.get(p.id)?.storeItemsCost || 0)}/un`,
+        })),
     ];
     return filterPickerList(combined, relinkSearch).slice(0, 60);
-  }, [effectiveSubRecipes, effectiveIngredients, relinkSearch]);
+  }, [effectiveSubRecipes, effectiveIngredients, products, editingProd, productSummaries, relinkSearch]);
+
+  const comboPickerFilteredProducts = useMemo(() => {
+    const qNorm = normalizeIngredientKey(comboPickerSearch);
+    const catKey = comboPickerCat.trim().toLowerCase();
+    return products
+      .filter((p) => p.id !== editingProd?.id)
+      .filter((p) => {
+        if (comboPickerCat === 'all') return true;
+        const c = (p.category || p.classification || 'Sem Categoria').trim().toLowerCase();
+        return c === catKey || (p.classification || '').trim().toLowerCase() === catKey;
+      })
+      .filter((p) => {
+        if (!qNorm) return true;
+        return (
+          normalizeIngredientKey(p.name).includes(qNorm) ||
+          normalizeIngredientKey(p.category || p.classification || '').includes(qNorm)
+        );
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [products, editingProd, comboPickerCat, comboPickerSearch]);
+
+  const comboPickerSummary = useMemo(() => {
+    const selectedList: Array<{
+      prod: ProductRecipeRecord;
+      qty: number;
+      unitCost: number;
+      subtotal: number;
+    }> = [];
+    let totalCost = 0;
+    for (const [id, rawQty] of Object.entries(comboPickerQtys)) {
+      const prod = products.find((p) => p.id === id);
+      if (!prod) continue;
+      const qty = Math.max(0, parseDecimalInput(rawQty));
+      if (qty <= 0) continue;
+      const unitCost = productSummaries.get(prod.id)?.storeItemsCost || 0;
+      const subtotal = Number((qty * unitCost).toFixed(2));
+      totalCost += subtotal;
+      selectedList.push({ prod, qty, unitCost, subtotal });
+    }
+    return { selectedList, totalCost: Number(totalCost.toFixed(2)) };
+  }, [comboPickerQtys, products, productSummaries]);
+
+  const handleAddSelectedComboProducts = () => {
+    if (comboPickerSummary.selectedList.length === 0) return;
+    setPItems((prev) => [
+      ...prev,
+      ...comboPickerSummary.selectedList.map(({ prod, qty, subtotal }) => ({
+        productId: prod.id,
+        ingredientName: prod.name,
+        weight: qty,
+        unit: 'un',
+        cost: subtotal,
+        channel: comboPickerChannel,
+        itemType: 'product' as const,
+      })),
+    ]);
+    setComboPickerQtys({});
+  };
 
   const draftSubMetrics = useMemo(() => {
     const bruto = Number(subPesoBruto.replace(',', '.')) || 0;
@@ -6162,145 +6255,307 @@ export const CmvEngineeringView: React.FC<CmvEngineeringViewProps> = ({
                   <select
                     value={addItemSourceType}
                     onChange={(e) => {
-                      const t = e.target.value as 'ingredient' | 'subrecipe' | 'product';
+                      const t = e.target.value as 'ingredient' | 'subrecipe' | 'product' | 'combo_products';
                       setAddItemSourceType(t);
                       setAddItemSourceId('');
                       setAddItemSearch('');
                       setAddItemDropdownOpen(false);
+                      if (t === 'product') {
+                        setAddItemWeight('1');
+                      } else if (addItemWeight === '1') {
+                        setAddItemWeight('50');
+                      }
                     }}
                     className="rounded-lg border border-[#E2E7E2] bg-white px-2 py-1.5 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
                   >
                     <option value="ingredient">Insumo</option>
                     <option value="subrecipe">Sub-Receita</option>
                     <option value="product">Outro Produto (Combo)</option>
+                    <option value="combo_products">Produtos</option>
                   </select>
-                  <div className="relative min-w-[220px] flex-1">
-                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-                    <input
-                      type="text"
-                      value={
-                        addItemDropdownOpen
-                          ? addItemSearch
-                          : selectedProdPickerOption
-                            ? `${selectedProdPickerOption.name} (${selectedProdPickerOption.meta})`
-                            : addItemSearch
-                      }
-                      onFocus={() => {
-                        setAddItemDropdownOpen(true);
-                      }}
-                      onBlur={() => {
-                        setAddItemDropdownOpen(false);
-                      }}
-                      onChange={(e) => {
-                        setAddItemSearch(e.target.value);
-                        if (addItemSourceId) setAddItemSourceId('');
-                        if (!addItemDropdownOpen) setAddItemDropdownOpen(true);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          const first = filteredProdPickerOptions[0];
-                          if (first) {
-                            setAddItemSourceId(first.id);
-                            setAddItemSearch('');
-                            setAddItemDropdownOpen(false);
+                  {addItemSourceType !== 'combo_products' && (
+                    <>
+                      <div className="relative min-w-[220px] flex-1">
+                        <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                        <input
+                          type="text"
+                          value={
+                            addItemDropdownOpen
+                              ? addItemSearch
+                              : selectedProdPickerOption
+                                ? `${selectedProdPickerOption.name} (${selectedProdPickerOption.meta})`
+                                : addItemSearch
                           }
-                        } else if (e.key === 'Escape') {
-                          setAddItemDropdownOpen(false);
-                        }
-                      }}
-                      placeholder={
-                        addItemSourceType === 'ingredient'
-                          ? 'Pesquisar insumo pelo nome ou categoria...'
-                          : addItemSourceType === 'subrecipe'
-                            ? 'Pesquisar sub-receita...'
-                            : 'Pesquisar produto para combo...'
-                      }
-                      className="w-full rounded-lg border border-[#E2E7E2] bg-white py-1.5 pl-8 pr-7 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
-                    />
-                    {(addItemSearch || addItemSourceId) && (
-                      <button
-                        type="button"
-                        title="Limpar seleção"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          setAddItemSourceId('');
-                          setAddItemSearch('');
-                          setAddItemDropdownOpen(true);
-                        }}
-                        className="absolute right-2 top-1.5 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                    {addItemDropdownOpen && (
-                      <div className="absolute left-0 right-0 top-full z-40 mt-1 max-h-56 overflow-y-auto rounded-lg border border-[#E2E7E2] bg-white shadow-xl dark:border-[#223125] dark:bg-[#0B120D]">
-                        <div className="sticky top-0 border-b border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:border-[#223125] dark:bg-[#121C14]">
-                          {filteredProdPickerOptions.length === 0
-                            ? 'Nenhum item encontrado'
-                            : `${filteredProdPickerOptions.length} encontrado(s) — clique para selecionar`}
-                        </div>
-                        {filteredProdPickerOptions.slice(0, 80).map((opt) => (
+                          onFocus={() => {
+                            setAddItemDropdownOpen(true);
+                          }}
+                          onBlur={() => {
+                            setAddItemDropdownOpen(false);
+                          }}
+                          onChange={(e) => {
+                            setAddItemSearch(e.target.value);
+                            if (addItemSourceId) setAddItemSourceId('');
+                            if (!addItemDropdownOpen) setAddItemDropdownOpen(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const first = filteredProdPickerOptions[0];
+                              if (first) {
+                                setAddItemSourceId(first.id);
+                                setAddItemSearch('');
+                                setAddItemDropdownOpen(false);
+                              }
+                            } else if (e.key === 'Escape') {
+                              setAddItemDropdownOpen(false);
+                            }
+                          }}
+                          placeholder={
+                            addItemSourceType === 'ingredient'
+                              ? 'Pesquisar insumo pelo nome ou categoria...'
+                              : addItemSourceType === 'subrecipe'
+                                ? 'Pesquisar sub-receita...'
+                                : 'Pesquisar produto para combo...'
+                          }
+                          className="w-full rounded-lg border border-[#E2E7E2] bg-white py-1.5 pl-8 pr-7 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
+                        />
+                        {(addItemSearch || addItemSourceId) && (
                           <button
-                            key={opt.id}
                             type="button"
+                            title="Limpar seleção"
                             onMouseDown={(e) => {
                               e.preventDefault();
-                              setAddItemSourceId(opt.id);
+                              setAddItemSourceId('');
                               setAddItemSearch('');
-                              setAddItemDropdownOpen(false);
+                              setAddItemDropdownOpen(true);
                             }}
-                            className={`flex w-full items-center justify-between gap-2 border-b border-[#E2E7E2]/60 px-2.5 py-1.5 text-left text-xs last:border-b-0 hover:bg-[#193920]/5 dark:border-[#223125]/60 dark:hover:bg-emerald-950/30 ${
-                              opt.id === addItemSourceId
-                                ? 'bg-emerald-50/80 font-semibold text-[#193920] dark:bg-emerald-950/40 dark:text-emerald-300'
-                                : ''
-                            }`}
+                            className="absolute right-2 top-1.5 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                           >
-                            <span className="truncate font-medium">{opt.name}</span>
-                            <span className="shrink-0 font-mono text-[11px] text-slate-500">
-                              {opt.meta}
-                            </span>
+                            <X className="h-3.5 w-3.5" />
                           </button>
-                        ))}
+                        )}
+                        {addItemDropdownOpen && (
+                          <div className="absolute left-0 right-0 top-full z-40 mt-1 max-h-56 overflow-y-auto rounded-lg border border-[#E2E7E2] bg-white shadow-xl dark:border-[#223125] dark:bg-[#0B120D]">
+                            <div className="sticky top-0 border-b border-[#E2E7E2] bg-[#F6F8F6] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:border-[#223125] dark:bg-[#121C14]">
+                              {filteredProdPickerOptions.length === 0
+                                ? 'Nenhum item encontrado'
+                                : `${filteredProdPickerOptions.length} encontrado(s) — clique para selecionar`}
+                            </div>
+                            {filteredProdPickerOptions.slice(0, 80).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  setAddItemSourceId(opt.id);
+                                  setAddItemSearch('');
+                                  setAddItemDropdownOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 border-b border-[#E2E7E2]/60 px-2.5 py-1.5 text-left text-xs last:border-b-0 hover:bg-[#193920]/5 dark:border-[#223125]/60 dark:hover:bg-emerald-950/30 ${
+                                  opt.id === addItemSourceId
+                                    ? 'bg-emerald-50/80 font-semibold text-[#193920] dark:bg-emerald-950/40 dark:text-emerald-300'
+                                    : ''
+                                }`}
+                              >
+                                <span className="truncate font-medium">{opt.name}</span>
+                                <span className="shrink-0 font-mono text-[11px] text-slate-500">
+                                  {opt.meta}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="Qtd (g/ml/un)"
-                    value={addItemWeight}
-                    onChange={(e) => setAddItemWeight(sanitizeDecimalText(e.target.value))}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        if (addItemSourceId) handleAddRecipeItem();
-                      }
-                    }}
-                    className="w-24 rounded-lg border border-[#E2E7E2] bg-white px-2 py-1.5 font-mono text-xs dark:border-[#223125] dark:bg-[#0B120D]"
-                  />
-                  <select
-                    value={addItemChannel}
-                    onChange={(e) =>
-                      setAddItemChannel(e.target.value as typeof addItemChannel)
-                    }
-                    className="rounded-lg border border-[#E2E7E2] bg-white px-2 py-1.5 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
-                  >
-                    <option value="all">Todos canais</option>
-                    <option value="loja">Só Loja</option>
-                    <option value="delivery">Só Delivery</option>
-                    <option value="express">Só Express</option>
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!addItemSourceId}
-                    onClick={handleAddRecipeItem}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#193920] px-3 py-1.5 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Incluir
-                  </button>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder={addItemSourceType === 'product' ? 'Qtd (un)' : 'Qtd (g/ml/un)'}
+                        value={addItemWeight}
+                        onChange={(e) => setAddItemWeight(sanitizeDecimalText(e.target.value))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (addItemSourceId) handleAddRecipeItem();
+                          }
+                        }}
+                        className="w-24 rounded-lg border border-[#E2E7E2] bg-white px-2 py-1.5 font-mono text-xs dark:border-[#223125] dark:bg-[#0B120D]"
+                      />
+                      <select
+                        value={addItemChannel}
+                        onChange={(e) =>
+                          setAddItemChannel(e.target.value as typeof addItemChannel)
+                        }
+                        className="rounded-lg border border-[#E2E7E2] bg-white px-2 py-1.5 text-xs dark:border-[#223125] dark:bg-[#0B120D]"
+                      >
+                        <option value="all">Todos canais</option>
+                        <option value="loja">Só Loja</option>
+                        <option value="delivery">Só Delivery</option>
+                        <option value="express">Só Express</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!addItemSourceId}
+                        onClick={handleAddRecipeItem}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#193920] px-3 py-1.5 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Incluir
+                      </button>
+                    </>
+                  )}
                 </div>
+
+                {addItemSourceType === 'combo_products' && (
+                  <div className="mt-3 space-y-2.5 rounded-lg border border-[#193920]/25 bg-[#F6F8F6] p-3 dark:border-emerald-800/40 dark:bg-[#0B120D]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative min-w-[180px] flex-1">
+                        <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                        <input
+                          type="text"
+                          placeholder="Buscar produto já criado..."
+                          value={comboPickerSearch}
+                          onChange={(e) => setComboPickerSearch(e.target.value)}
+                          className="w-full rounded-lg border border-[#E2E7E2] bg-white py-1.5 pl-8 pr-3 text-xs dark:border-[#223125] dark:bg-[#121C14]"
+                        />
+                      </div>
+                      <select
+                        value={comboPickerCat}
+                        onChange={(e) => setComboPickerCat(e.target.value)}
+                        className="rounded-lg border border-[#E2E7E2] bg-white px-2.5 py-1.5 text-xs dark:border-[#223125] dark:bg-[#121C14]"
+                      >
+                        <option value="all">Todas categorias ({products.filter((p) => p.id !== editingProd?.id).length})</option>
+                        {productCategories.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={comboPickerChannel}
+                        onChange={(e) =>
+                          setComboPickerChannel(e.target.value as typeof comboPickerChannel)
+                        }
+                        className="rounded-lg border border-[#E2E7E2] bg-white px-2 py-1.5 text-xs dark:border-[#223125] dark:bg-[#121C14]"
+                      >
+                        <option value="all">Todos canais</option>
+                        <option value="loja">Só Loja</option>
+                        <option value="delivery">Só Delivery</option>
+                        <option value="express">Só Express</option>
+                      </select>
+                    </div>
+
+                    <div className="max-h-52 overflow-y-auto rounded-lg border border-[#E2E7E2] bg-white divide-y divide-[#E2E7E2] dark:border-[#223125] dark:bg-[#121C14] dark:divide-[#223125]">
+                      {comboPickerFilteredProducts.length === 0 ? (
+                        <p className="p-3 text-center text-xs text-slate-500">
+                          Nenhum produto encontrado nesta categoria.
+                        </p>
+                      ) : (
+                        comboPickerFilteredProducts.map((p) => {
+                          const isChecked = comboPickerQtys[p.id] !== undefined;
+                          const sum = productSummaries.get(p.id);
+                          const unitCost = sum ? sum.storeItemsCost : 0;
+                          const qtyNum = isChecked
+                            ? Math.max(0, parseDecimalInput(comboPickerQtys[p.id]))
+                            : 1;
+                          return (
+                            <div
+                              key={p.id}
+                              className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
+                                isChecked
+                                  ? 'bg-emerald-50/70 dark:bg-emerald-950/30'
+                                  : 'hover:bg-[#F6F8F6]/70 dark:hover:bg-[#18261B]/40'
+                              }`}
+                            >
+                              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    setComboPickerQtys((prev) => {
+                                      const next = { ...prev };
+                                      if (e.target.checked) next[p.id] = '1';
+                                      else delete next[p.id];
+                                      return next;
+                                    });
+                                  }}
+                                />
+                                <div className="min-w-0">
+                                  <p className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                                    {p.name}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">
+                                    {p.category || p.classification || 'Sem Categoria'} · Custo ficha:{' '}
+                                    <span className="font-mono font-semibold text-[#193920] dark:text-emerald-400">
+                                      {formatBRL(unitCost)}/un
+                                    </span>
+                                  </p>
+                                </div>
+                              </label>
+
+                              <div className="flex items-center gap-2 font-mono tabular-nums">
+                                {isChecked ? (
+                                  <>
+                                    <div className="inline-flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        aria-label={`Quantidade de ${p.name}`}
+                                        value={comboPickerQtys[p.id]}
+                                        onChange={(e) =>
+                                          setComboPickerQtys((prev) => ({
+                                            ...prev,
+                                            [p.id]: sanitizeDecimalText(e.target.value),
+                                          }))
+                                        }
+                                        className="w-14 rounded border border-[#193920] bg-white px-1.5 py-0.5 text-right text-xs dark:bg-[#0B120D]"
+                                      />
+                                      <span className="text-[11px] text-slate-500">un</span>
+                                    </div>
+                                    <span className="min-w-[64px] text-right font-semibold text-[#193920] dark:text-emerald-400">
+                                      {formatBRL(qtyNum * unitCost)}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="text-slate-500">{formatBRL(unitCost)}</span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600 dark:text-slate-300">
+                        Selecionados:{' '}
+                        <strong>{comboPickerSummary.selectedList.length} produto(s)</strong> · Soma:{' '}
+                        <strong className="font-mono text-[#193920] dark:text-emerald-400">
+                          {formatBRL(comboPickerSummary.totalCost)}
+                        </strong>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {comboPickerSummary.selectedList.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setComboPickerQtys({})}
+                            className="rounded-lg border border-[#E2E7E2] bg-white px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-[#223125] dark:bg-[#121C14]"
+                          >
+                            Limpar
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={comboPickerSummary.selectedList.length === 0}
+                          onClick={handleAddSelectedComboProducts}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#193920] px-3 py-1.5 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Adicionar ao Combo ({comboPickerSummary.selectedList.length})
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {draftProductSummary.resolvedItems.length > 0 && (
                   <div className="mt-3 max-h-56 overflow-y-auto divide-y divide-[#E2E7E2] dark:divide-[#223125]">
